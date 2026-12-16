@@ -63,12 +63,14 @@ async function playDive(page, { deepShot } = {}) {
   let shot3 = false;
   const t0 = Date.now();
   while (Date.now() - t0 < 70000) {
-    const s = await state(page);
+    // one round trip: read the state and ask the bot (the bot only reads the game; input goes through the page)
+    const { s, act } = await page.evaluate((last) => {
+      const g = window.__pw.game;
+      const st = { phase: g.phase, time: g.dive ? g.dive.time : 0 };
+      const a = g.phase === 'dive' ? window.__bot.decide(g, Math.max(0.016, st.time - last)) : null;
+      return { s: st, act: a };
+    }, lastT);
     if (s.phase !== 'dive') break;
-    const act = await page.evaluate((dt) => {
-      const a = window.__bot.decide(window.__pw.game, dt);
-      return a;
-    }, Math.max(0.016, s.time - lastT));
     lastT = s.time;
     if (act && act.type === 'input' && act.dir !== held) {
       if (held) await page.mouse.up();
@@ -93,6 +95,7 @@ async function playDive(page, { deepShot } = {}) {
 // Does the base actions from bot.shop with real clicks. Returns the number of upgrades bought by click.
 async function shopByClicks(page) {
   let bought = 0;
+  for (let k = 0; k < 4 && (await closeModals(page)); k++);
   const acts = await page.evaluate(() => window.__bot.shop(window.__pw.game));
   for (const a of acts) {
     if (a.type === 'buy' || a.type === 'perk') {
@@ -101,7 +104,7 @@ async function shopByClicks(page) {
       const el = await page.$(sel);
       if (!el) { log(`no ${sel} on the page`); continue; }
       await el.scrollIntoViewIfNeeded();
-      await el.click();
+      await el.click({ timeout: 5000 });
       await page.waitForTimeout(120);
       const after = await page.evaluate(({ t, id }) => (t === 'buy' ? window.__pw.game.upgradeLevel(id) : (window.__pw.game.meta.perks[id] || 0)), { t: a.type, id: a.id });
       if (after > before) bought++;
@@ -177,7 +180,7 @@ try {
   for (let k = 0; k < 3 && (await closeModals(late)); k++);
   const sl = await state(late);
   check(sl.planet >= 2, `?save=late loads a late save (planet ${sl.planet + 1})`);
-  await shot(late, '8-late-base');
+  await shot(late, '8-late');
   const cd = await centre(late, '[data-act="dive"]');
   if (cd) {
     await late.mouse.click(cd.x, cd.y);

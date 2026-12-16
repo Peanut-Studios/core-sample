@@ -41,13 +41,15 @@ export const BASE_STATS = {
   artifactSense: 0,  // radius in cells that reveals artifacts and fossils (0 = only by radar)
   bombs: 0,          // bombs per dive
   bombRadius: 1,     // 1 = 3x3, 2 = 5x5, 3 = 7x7. Bombs clear everything except lava and core blocks.
+  bombTier: 0,       // bombs clear bedrock up to drillTier + bombTier
+  bombCore: 0.2,     // a bomb touching the core deals max(20, 5% of core HP) x coreDmg x bombCore (0.2 => ~1% per bomb)
   heatShield: 0,     // 0..0.9 fraction of heat (lava, acid) damage blocked
   gasFilter: 0,      // 0..0.9 fraction of gas and spore damage blocked
   armor: 0,          // 0..0.9 fraction of critter damage blocked
   oreMult: 1,        // ore sell value multiplier
   coreDmg: 1,        // multiplier on core damage
   drones: 0,         // number of drones
-  droneRate: 0.002,  // credits per second per drone per metre of best depth on the current planet (x PLANETS[].scale)
+  droneRate: 0.0005, // credits per second per drone per metre of best depth on the current planet (x PLANETS[].scale)
   idleCap: 2,        // hours of offline drone income kept
   bounty: 1,         // critter bounty multiplier
   fuelCellBonus: 1,  // fuel cell multiplier
@@ -96,31 +98,34 @@ export const TILES = {
   bedrock: { kind: 'bedrock', name: 'Bedrock', hard: 3.0, tier: 2, icon: 'stone-block' },
   'bedrock-3': { kind: 'bedrock', name: 'Deep Bedrock', hard: 7.0, tier: 3, icon: 'stone-block' },
   'bedrock-4': { kind: 'bedrock', name: 'Mantle Bedrock', hard: 14, tier: 4, icon: 'stone-block' },
-  // Hazards
+  // Hazards. dmg and heat are multiplied by PLANETS[].danger.
   gas: { kind: 'gas', name: 'Gas Pocket', hard: 0.4, dmg: 22, icon: 'poison-gas' },
-  spore: { kind: 'gas', name: 'Spore Cloud', hard: 0.6, dmg: 18, icon: 'mushrooms-cluster' },
+  spore: { kind: 'gas', name: 'Spore Cloud', hard: 1.0, dmg: 18, icon: 'mushrooms-cluster' },
   ice: { kind: 'ice', name: 'Refreezing Ice', hard: 1.5, refreeze: 6, icon: 'ice-cube', ink: 'a', shade: 0.6 },
   lava: { kind: 'lava', name: 'Lava', hard: Infinity, heat: 10, icon: 'lava' },
   acid: { kind: 'lava', name: 'Acid Pool', hard: Infinity, heat: 7, icon: 'acid' },
-  // Pickups
-  fuel: { kind: 'fuel', name: 'Fuel Cell', hard: 0.4, fuel: 20, icon: 'fuel-tank' },
-  crate: { kind: 'crate', name: 'Supply Crate', hard: 0.4, credits: [15, 45], icon: 'wooden-crate' }, // x planet.scale x crateBonus
-  // Ores: value x1.6 per tier. Ferrum 1-4, Glacies 4-7, Verdance 8-11, Pyre 12-15.
+  // Pickups. Crates are not scaled by the planet, so each world has its own crate (x4.5 per world, like the ores).
+  fuel: { kind: 'fuel', name: 'Fuel Cell', hard: 0.4, fuel: 16, icon: 'fuel-tank' },
+  crate: { kind: 'crate', name: 'Supply Crate', hard: 0.4, credits: [10, 30], icon: 'wooden-crate' },
+  'crate-glacies': { kind: 'crate', name: 'Frozen Cache', hard: 1.0, credits: [70, 200], icon: 'wooden-crate' },
+  'crate-verdance': { kind: 'crate', name: 'Overgrown Crate', hard: 2.4, credits: [300, 900], icon: 'wooden-crate' },
+  'crate-pyre': { kind: 'crate', name: 'Fireproof Strongbox', hard: 5.0, credits: [1400, 4000], icon: 'wooden-crate' },
+  // Ores: value x1.45 per tier (about x4.5 per planet). Ferrum 1-4, Glacies 4-7, Verdance 8-11, Pyre 12-15.
   copper: { kind: 'ore', name: 'Copper', hard: 0.6, value: 5, icon: 'ore', ink: 'a' },
-  iron: { kind: 'ore', name: 'Iron', hard: 0.8, value: 8, icon: 'stone-sphere', ink: 'b' },
-  quartz: { kind: 'ore', name: 'Quartz', hard: 0.9, value: 13, icon: 'crystal-cluster', ink: 'a' },
-  silver: { kind: 'ore', name: 'Silver', hard: 1.1, value: 21, icon: 'crystal-bars', ink: 'b' },
-  frost: { kind: 'ore', name: 'Frost Crystal', hard: 1.4, value: 34, icon: 'floating-crystal', ink: 'a' },
-  cobalt: { kind: 'ore', name: 'Cobalt', hard: 1.7, value: 54, icon: 'mineral-pearls', ink: 'b' },
-  sapphire: { kind: 'ore', name: 'Sapphire', hard: 2.1, value: 86, icon: 'cut-diamond', ink: 'b' },
-  sporepod: { kind: 'ore', name: 'Spore Pod', hard: 2.6, value: 138, icon: 'egg-pod', ink: 'b' },
-  amber: { kind: 'ore', name: 'Amber', hard: 3.0, value: 220, icon: 'amber-mosquito', ink: 'b' },
-  emerald: { kind: 'ore', name: 'Emerald', hard: 3.6, value: 350, icon: 'emerald', ink: 'a' },
-  gold: { kind: 'ore', name: 'Gold', hard: 4.2, value: 560, icon: 'gold-nuggets', ink: 'b' },
-  ruby: { kind: 'ore', name: 'Ruby', hard: 6.0, value: 900, icon: 'fire-gem', ink: 'a' },
-  obsidian: { kind: 'ore', name: 'Obsidian', hard: 7.0, value: 1440, icon: 'striking-diamonds', ink: 'a' },
-  magmapearl: { kind: 'ore', name: 'Magma Pearl', hard: 8.5, value: 2300, icon: 'oyster-pearl', ink: 'b' },
-  voidopal: { kind: 'ore', name: 'Void Opal', hard: 10, value: 3700, icon: 'crystalize', ink: 'a' },
+  iron: { kind: 'ore', name: 'Iron', hard: 0.8, value: 7, icon: 'stone-sphere', ink: 'b' },
+  quartz: { kind: 'ore', name: 'Quartz', hard: 0.9, value: 11, icon: 'crystal-cluster', ink: 'a' },
+  silver: { kind: 'ore', name: 'Silver', hard: 1.1, value: 16, icon: 'crystal-bars', ink: 'b' },
+  frost: { kind: 'ore', name: 'Frost Crystal', hard: 1.5, value: 23, icon: 'floating-crystal', ink: 'a' },
+  cobalt: { kind: 'ore', name: 'Cobalt', hard: 1.9, value: 33, icon: 'mineral-pearls', ink: 'b' },
+  sapphire: { kind: 'ore', name: 'Sapphire', hard: 2.3, value: 48, icon: 'cut-diamond', ink: 'b' },
+  sporepod: { kind: 'ore', name: 'Spore Pod', hard: 2.8, value: 70, icon: 'egg-pod', ink: 'b' },
+  amber: { kind: 'ore', name: 'Amber', hard: 3.3, value: 101, icon: 'amber-mosquito', ink: 'b' },
+  emerald: { kind: 'ore', name: 'Emerald', hard: 3.9, value: 146, icon: 'emerald', ink: 'a' },
+  gold: { kind: 'ore', name: 'Gold', hard: 4.6, value: 212, icon: 'gold-nuggets', ink: 'b' },
+  ruby: { kind: 'ore', name: 'Ruby', hard: 6.0, value: 307, icon: 'fire-gem', ink: 'a' },
+  obsidian: { kind: 'ore', name: 'Obsidian', hard: 7.0, value: 445, icon: 'striking-diamonds', ink: 'a' },
+  magmapearl: { kind: 'ore', name: 'Magma Pearl', hard: 8.5, value: 645, icon: 'oyster-pearl', ink: 'b' },
+  voidopal: { kind: 'ore', name: 'Void Opal', hard: 10, value: 935, icon: 'crystalize', ink: 'a' },
   // Specials
   artifact: { kind: 'artifact', name: 'Artifact', hard: 1.0, icon: 'glowing-artifact' },
   fossil: { kind: 'fossil', name: 'Fossil', hard: 0.8, icon: 'ammonite-fossil' },
@@ -132,25 +137,31 @@ export const ORES = TILE_IDS.filter((id) => TILES[id].kind === 'ore').sort((a, b
 
 // ---------------------------------------------------------------------------------------------
 // PLANETS. Fields beyond the contract (all optional for systems, defaults in brackets):
-//  scale      credit scale of the planet: multiplies crate credits, critter bounty and drone income [1]
-//  danger     multiplies gas, spore, lava and acid damage and critter hp and dmg [1]
-//  needTier   drill tier the planet's bedrock asks for (for UI hints) [1]
+//  gateTier   drill tier this planet's bedrock gate asks for [1]. World gen treats bedrock above this tier as
+//             a wall to route around; bedrock at or below it is a real gate you need the tier for.
+//  needTier   same number, for UI hints ("Diamond Bit required").
 //  shelf      { at, rows, tile, gaps }: a full-width bedrock shelf at ground row `at`, `rows` thick, with `gaps`
-//             random open (band dirt) cells per row so it is never fully sealed. null = none.
+//             open cells per row (0 = sealed: you need gateTier to pass, or nothing below it is reachable).
+//             null = none. This is what makes the Drill-branch tier upgrades the planet gates.
+//  scale      income scale of the planet (about x4.5 per world): multiplies drone income [1]. Ores, crates,
+//             fossils and critter bounties carry their planet's scale in their own numbers (each world has its own).
+//             Drone scale grows slower than ore (x3 per world) because drone count and chips multiply it too.
+//  danger     multiplies gas, spore, lava and acid damage, and critter hp and dmg [1].
 //  intro      one line shown when you arrive.
 // Band fields beyond the contract:
-//  rockTile ['rock'], bedrockTile ['bedrock']: which tile ids `rock` and `bedrock` rates place.
-//  extra: [[tileId, rate]] more tiles placed like ores (ice, spore, acid).
-//  critters: [[critterId, count]] critters spawned in this band at dive start.
-//  fossils: fossil ids that can be found in this band (one tile each per dive until found).
-// Artifacts: planet.artifacts lists 4 ids; each ARTIFACTS entry has `band` (0..3) for where to place it.
+//  rockTile ['rock'], bedrockTile ['bedrock']: which tile ids the `rock` and `bedrock` rates place.
+//  tiles: [[tileId, rate]] more tiles scattered one by one like gas (ice, spore, acid, the planet's own crate).
+//         Planets 2-4 leave `crate` at 0 and list their own crate tile here.
+//  critters: [[critterId, weight]], critterCount: how many spawn in the band at dive start.
+//  fossils: fossil ids that can be found in this band (one tile each per dive until found), fossilChance [0.5].
+// Artifacts: planet.artifacts lists 4 ids; each ARTIFACTS entry has `band` (0..3) for where it is buried.
 // ---------------------------------------------------------------------------------------------
 export const PLANETS = [
   {
     id: 'ferrum', name: 'Ferrum', blurb: 'A rust-red rock with an iron heart.',
     intro: 'Ferrum. Soft crust, honest ore, and a heart of iron. Mind the gas.',
     inks: { a: '#ff48b0', b: '#0078bf', paper: '#f6eadb', dark: '#1d1a24' }, // Fluorescent Pink + Blue
-    depth: 120, scale: 1, danger: 1, needTier: 1, shelf: null,
+    depth: 120, scale: 1, danger: 1, gateTier: 1, needTier: 1, shelf: null,
     bands: [
       { name: 'Rust Crust', from: 0, to: 30, dirt: 'dirt-ferrum-1', rock: 0.05, bedrock: 0, gas: 0.006, lava: 0, fuel: 0.006, crate: 0.005,
         ores: [['copper', 0.07], ['iron', 0.018]], critters: [], fossils: ['rustshell'] },
@@ -159,69 +170,81 @@ export const PLANETS = [
       { name: 'Red Shale', from: 60, to: 90, dirt: 'dirt-ferrum-3', rock: 0.1, bedrock: 0.02, gas: 0.016, lava: 0, fuel: 0.007, crate: 0.004,
         ores: [['iron', 0.04], ['quartz', 0.035], ['silver', 0.01]], critters: [], fossils: ['coil-snail'] },
       { name: 'Magnetite Bed', from: 90, to: 120, dirt: 'dirt-ferrum-4', rock: 0.12, bedrock: 0.035, gas: 0.02, lava: 0, fuel: 0.008, crate: 0.004,
-        ores: [['quartz', 0.035], ['silver', 0.03]], critters: [], fossils: [] },
+        ores: [['quartz', 0.035], ['silver', 0.03]], critters: [['burrower', 1]], critterCount: 2, fossils: [] },
     ],
-    core: { hp: 350, w: 6, h: 3, shards: 3 },
+    core: { hp: 240, w: 6, h: 3, shards: 3 },
     artifacts: ['tuning-fork', 'surveyor-lens', 'rust-idol', 'iron-heart'],
     ambient: { root: 55, mode: 'minor', wave: 'triangle', drift: 0.08 }, // A1, warm and slow
   },
   {
     id: 'glacies', name: 'Glacies', blurb: 'An ice moon that refreezes behind you.',
-    intro: 'Glacies. The ice heals itself and the mites hear everything. Bring a Diamond Bit.',
+    intro: 'Glacies. The ice heals itself and the mites hear everything. The shelf at 76 m needs a Diamond Bit.',
     inks: { a: '#00838a', b: '#765ba7', paper: '#eef0ea', dark: '#1b2030' }, // Teal + Violet
-    depth: 150, scale: 6, danger: 1.6, needTier: 2,
+    depth: 150, scale: 3, danger: 1.8, gateTier: 2, needTier: 2,
     shelf: { at: 38, rows: 2, tile: 'bedrock', gaps: 1 },
     bands: [
-      { name: 'Rime Shelf', from: 0, to: 38, dirt: 'dirt-glacies-1', rockTile: 'rock-glacies', rock: 0.06, bedrock: 0.01, gas: 0.01, lava: 0, fuel: 0.007, crate: 0.005,
-        ores: [['silver', 0.06], ['frost', 0.02]], extra: [['ice', 0.04]], critters: [], fossils: ['frost-skipper'] },
-      { name: 'Firn Vaults', from: 38, to: 76, dirt: 'dirt-glacies-2', rockTile: 'rock-glacies', rock: 0.08, bedrock: 0.025, gas: 0.014, lava: 0, fuel: 0.007, crate: 0.004,
-        ores: [['silver', 0.03], ['frost', 0.045], ['cobalt', 0.012]], extra: [['ice', 0.06]], critters: [['mite', 2]], fossils: ['glass-eel'] },
-      { name: 'Blue Deep', from: 76, to: 114, dirt: 'dirt-glacies-3', rockTile: 'rock-glacies', rock: 0.1, bedrock: 0.035, gas: 0.018, lava: 0, fuel: 0.008, crate: 0.004,
-        ores: [['frost', 0.035], ['cobalt', 0.035], ['sapphire', 0.01]], extra: [['ice', 0.07]], critters: [['mite', 3], ['burrower', 1]], fossils: ['tusk-mole'] },
-      { name: 'Abyssal Rime', from: 114, to: 150, dirt: 'dirt-glacies-4', rockTile: 'rock-glacies', rock: 0.12, bedrock: 0.045, gas: 0.022, lava: 0, fuel: 0.009, crate: 0.004,
-        ores: [['cobalt', 0.035], ['sapphire', 0.03]], extra: [['ice', 0.08]], critters: [['mite', 3], ['burrower', 2]], fossils: [] },
+      { name: 'Rime Shelf', from: 0, to: 38, dirt: 'dirt-glacies-1', rockTile: 'rock-glacies', bedrockTile: 'bedrock', rock: 0.06, bedrock: 0.01, gas: 0.01, lava: 0, fuel: 0.006, crate: 0,
+        tiles: [['crate-glacies', 0.005], ['ice', 0.04]],
+        ores: [['silver', 0.06], ['frost', 0.02]], critters: [['mite', 1]], critterCount: 1, fossils: ['frost-skipper'] },
+      { name: 'Firn Vaults', from: 38, to: 76, dirt: 'dirt-glacies-2', rockTile: 'rock-glacies', bedrockTile: 'bedrock', rock: 0.08, bedrock: 0.025, gas: 0.014, lava: 0, fuel: 0.006, crate: 0,
+        tiles: [['crate-glacies', 0.004], ['ice', 0.06]],
+        ores: [['silver', 0.03], ['frost', 0.045], ['cobalt', 0.012]], critters: [['mite', 1]], critterCount: 3, fossils: ['glass-eel'] },
+      { name: 'Blue Deep', from: 76, to: 114, dirt: 'dirt-glacies-3', rockTile: 'rock-glacies', bedrockTile: 'bedrock', rock: 0.1, bedrock: 0.035, gas: 0.018, lava: 0, fuel: 0.006, crate: 0,
+        tiles: [['crate-glacies', 0.004], ['ice', 0.07]],
+        ores: [['frost', 0.035], ['cobalt', 0.035], ['sapphire', 0.01]], critters: [['mite', 3], ['burrower', 1]], critterCount: 4, fossils: ['tusk-mole'] },
+      { name: 'Abyssal Rime', from: 114, to: 150, dirt: 'dirt-glacies-4', rockTile: 'rock-glacies', bedrockTile: 'bedrock', rock: 0.12, bedrock: 0.045, gas: 0.022, lava: 0, fuel: 0.006, crate: 0,
+        tiles: [['crate-glacies', 0.004], ['ice', 0.08]],
+        ores: [['cobalt', 0.035], ['sapphire', 0.03]], critters: [['mite', 2], ['burrower', 2]], critterCount: 5, fossils: [] },
     ],
-    core: { hp: 2400, w: 8, h: 3, shards: 4 },
+    core: { hp: 4000, w: 8, h: 3, shards: 4 },
     artifacts: ['snow-lantern', 'hollow-bell', 'violet-compass', 'thaw-seed'],
     ambient: { root: 65.41, mode: 'lydian', wave: 'sine', drift: 0.05 }, // C2, glassy
   },
   {
     id: 'verdance', name: 'Verdance', blurb: 'A fungal jungle world that breathes spores.',
-    intro: 'Verdance. Everything down here is alive and most of it is hungry. Plasma Bit required.',
+    intro: 'Verdance. Everything down here is alive and most of it is hungry. The shelf at 90 m needs a Plasma Bit.',
     inks: { a: '#00a95c', b: '#ff6c2f', paper: '#f2eed8', dark: '#1a2420' }, // Green + Orange
-    depth: 180, scale: 36, danger: 2.4, needTier: 3,
+    depth: 180, scale: 9, danger: 3.2, gateTier: 3, needTier: 3,
     shelf: { at: 45, rows: 2, tile: 'bedrock-3', gaps: 1 },
     bands: [
-      { name: 'Canopy Rot', from: 0, to: 45, dirt: 'dirt-verdance-1', rockTile: 'rock-verdance', bedrockTile: 'bedrock-3', rock: 0.06, bedrock: 0.012, gas: 0.006, lava: 0, fuel: 0.008, crate: 0.005,
-        ores: [['sporepod', 0.06], ['amber', 0.018]], extra: [['spore', 0.012]], critters: [['crawler', 2]], fossils: ['canopy-glider'] },
-      { name: 'Root Maze', from: 45, to: 90, dirt: 'dirt-verdance-2', rockTile: 'rock-verdance', bedrockTile: 'bedrock-3', rock: 0.09, bedrock: 0.025, gas: 0.008, lava: 0, fuel: 0.008, crate: 0.004,
-        ores: [['sporepod', 0.03], ['amber', 0.045], ['emerald', 0.012]], extra: [['spore', 0.018], ['acid', 0.006]], critters: [['crawler', 3], ['burrower', 1]], fossils: ['root-egg'] },
-      { name: 'Mycelium Deep', from: 90, to: 135, dirt: 'dirt-verdance-3', rockTile: 'rock-verdance', bedrockTile: 'bedrock-3', rock: 0.1, bedrock: 0.035, gas: 0.01, lava: 0, fuel: 0.009, crate: 0.004,
-        ores: [['amber', 0.035], ['emerald', 0.035], ['gold', 0.01]], extra: [['spore', 0.022], ['acid', 0.01]], critters: [['crawler', 3], ['burrower', 2]], fossils: ['whorl-shell'] },
-      { name: 'Peat Heart', from: 135, to: 180, dirt: 'dirt-verdance-4', rockTile: 'rock-verdance', bedrockTile: 'bedrock-3', rock: 0.12, bedrock: 0.045, gas: 0.012, lava: 0, fuel: 0.01, crate: 0.004,
-        ores: [['emerald', 0.035], ['gold', 0.03]], extra: [['spore', 0.025], ['acid', 0.014]], critters: [['crawler', 4], ['burrower', 3]], fossils: [] },
+      { name: 'Canopy Rot', from: 0, to: 45, dirt: 'dirt-verdance-1', rockTile: 'rock-verdance', bedrockTile: 'bedrock-3', rock: 0.06, bedrock: 0.012, gas: 0.008, lava: 0, fuel: 0.0045, crate: 0,
+        tiles: [['spore', 0.012], ['crate-verdance', 0.005]],
+        ores: [['sporepod', 0.06], ['amber', 0.018]], critters: [['crawler', 1]], critterCount: 2, fossils: ['canopy-glider'] },
+      { name: 'Root Maze', from: 45, to: 90, dirt: 'dirt-verdance-2', rockTile: 'rock-verdance', bedrockTile: 'bedrock-3', rock: 0.09, bedrock: 0.025, gas: 0.008, lava: 0, fuel: 0.0045, crate: 0,
+        tiles: [['spore', 0.018], ['acid', 0.006], ['crate-verdance', 0.004]],
+        ores: [['sporepod', 0.03], ['amber', 0.045], ['emerald', 0.012]], critters: [['crawler', 3], ['burrower', 1]], critterCount: 4, fossils: ['root-egg'] },
+      { name: 'Mycelium Deep', from: 90, to: 135, dirt: 'dirt-verdance-3', rockTile: 'rock-verdance', bedrockTile: 'bedrock-3', rock: 0.1, bedrock: 0.035, gas: 0.008, lava: 0, fuel: 0.0045, crate: 0,
+        tiles: [['spore', 0.022], ['acid', 0.01], ['crate-verdance', 0.004]],
+        ores: [['amber', 0.035], ['emerald', 0.035], ['gold', 0.01]], critters: [['crawler', 3], ['burrower', 2]], critterCount: 5, fossils: ['whorl-shell'] },
+      { name: 'Peat Heart', from: 135, to: 180, dirt: 'dirt-verdance-4', rockTile: 'rock-verdance', bedrockTile: 'bedrock-3', rock: 0.12, bedrock: 0.045, gas: 0.008, lava: 0, fuel: 0.0045, crate: 0,
+        tiles: [['spore', 0.025], ['acid', 0.014], ['crate-verdance', 0.004]],
+        ores: [['emerald', 0.035], ['gold', 0.03]], critters: [['crawler', 4], ['burrower', 3]], critterCount: 6, fossils: [] },
     ],
-    core: { hp: 9000, w: 8, h: 4, shards: 5 },
+    core: { hp: 45000, w: 8, h: 4, shards: 5 },
     artifacts: ['spore-chalice', 'green-tablet', 'drone-queen', 'bark-mask'],
     ambient: { root: 49, mode: 'dorian', wave: 'triangle', drift: 0.12 }, // G1, humid and wobbly
   },
   {
     id: 'pyre', name: 'Pyre', blurb: 'A molten world where the rock still glows.',
-    intro: 'Pyre. The last core. Lava on every side and worms that swim in it. Core Bit required.',
+    intro: 'Pyre. The last core. Lava on every side and eels that swim in it. The shelf at 104 m needs a Core Bit.',
     inks: { a: '#f15060', b: '#ffe800', paper: '#f7e8d2', dark: '#2a1618' }, // Bright Red + Yellow
-    depth: 210, scale: 220, danger: 3.4, needTier: 4,
+    depth: 210, scale: 30, danger: 5, gateTier: 4, needTier: 4,
     shelf: { at: 52, rows: 2, tile: 'bedrock-4', gaps: 1 },
     bands: [
-      { name: 'Ash Fields', from: 0, to: 52, dirt: 'dirt-pyre-1', rockTile: 'rock-pyre', bedrockTile: 'bedrock-4', rock: 0.06, bedrock: 0.012, gas: 0.012, lava: 0.012, fuel: 0.009, crate: 0.005,
-        ores: [['ruby', 0.06], ['obsidian', 0.018]], critters: [['burrower', 2]], fossils: ['ember-ray'] },
-      { name: 'Scoria Vents', from: 52, to: 105, dirt: 'dirt-pyre-2', rockTile: 'rock-pyre', bedrockTile: 'bedrock-4', rock: 0.09, bedrock: 0.025, gas: 0.016, lava: 0.025, fuel: 0.009, crate: 0.004,
-        ores: [['ruby', 0.03], ['obsidian', 0.045], ['magmapearl', 0.012]], critters: [['burrower', 2], ['fireworm', 1]], fossils: ['cinder-jaw'] },
-      { name: 'Basalt Throat', from: 105, to: 158, dirt: 'dirt-pyre-3', rockTile: 'rock-pyre', bedrockTile: 'bedrock-4', rock: 0.1, bedrock: 0.035, gas: 0.02, lava: 0.035, fuel: 0.01, crate: 0.004,
-        ores: [['obsidian', 0.035], ['magmapearl', 0.035], ['voidopal', 0.01]], critters: [['fireworm', 3]], fossils: ['furnace-titan'] },
-      { name: 'Mantle Glass', from: 158, to: 210, dirt: 'dirt-pyre-4', rockTile: 'rock-pyre', bedrockTile: 'bedrock-4', rock: 0.12, bedrock: 0.045, gas: 0.024, lava: 0.045, fuel: 0.011, crate: 0.004,
-        ores: [['magmapearl', 0.035], ['voidopal', 0.03]], critters: [['fireworm', 4]], fossils: [] },
+      { name: 'Ash Fields', from: 0, to: 52, dirt: 'dirt-pyre-1', rockTile: 'rock-pyre', bedrockTile: 'bedrock-4', rock: 0.06, bedrock: 0.012, gas: 0.012, lava: 0.012, fuel: 0.0045, crate: 0,
+        tiles: [['crate-pyre', 0.005]],
+        ores: [['ruby', 0.06], ['obsidian', 0.018]], critters: [['fireworm', 1]], critterCount: 2, fossils: ['ember-ray'] },
+      { name: 'Scoria Vents', from: 52, to: 105, dirt: 'dirt-pyre-2', rockTile: 'rock-pyre', bedrockTile: 'bedrock-4', rock: 0.09, bedrock: 0.025, gas: 0.016, lava: 0.025, fuel: 0.0045, crate: 0,
+        tiles: [['crate-pyre', 0.004]],
+        ores: [['ruby', 0.03], ['obsidian', 0.045], ['magmapearl', 0.012]], critters: [['fireworm', 1]], critterCount: 4, fossils: ['cinder-jaw'] },
+      { name: 'Basalt Throat', from: 105, to: 158, dirt: 'dirt-pyre-3', rockTile: 'rock-pyre', bedrockTile: 'bedrock-4', rock: 0.1, bedrock: 0.035, gas: 0.02, lava: 0.035, fuel: 0.0045, crate: 0,
+        tiles: [['crate-pyre', 0.004]],
+        ores: [['obsidian', 0.035], ['magmapearl', 0.035], ['voidopal', 0.01]], critters: [['fireworm', 1]], critterCount: 5, fossils: ['furnace-titan'] },
+      { name: 'Mantle Glass', from: 158, to: 210, dirt: 'dirt-pyre-4', rockTile: 'rock-pyre', bedrockTile: 'bedrock-4', rock: 0.12, bedrock: 0.045, gas: 0.024, lava: 0.045, fuel: 0.0045, crate: 0,
+        tiles: [['crate-pyre', 0.004]],
+        ores: [['magmapearl', 0.035], ['voidopal', 0.03]], critters: [['fireworm', 1]], critterCount: 6, fossils: [] },
     ],
-    core: { hp: 30000, w: 10, h: 4, shards: 6 },
+    core: { hp: 200000, w: 10, h: 4, shards: 6 },
     artifacts: ['ember-crown', 'slag-saint', 'sun-engine', 'last-map'],
     ambient: { root: 41.2, mode: 'phrygian', wave: 'sawtooth', drift: 0.18 }, // E1, low rumble
   },
@@ -244,48 +267,49 @@ export const BRANCHES = [
   { id: 'market', name: 'Market', icon: 'trade', color: 'b' },
 ];
 
-const U = (id, branch, pos, name, icon, desc, stat, per, mode, max, base, growth, requires = []) =>
-  ({ id, branch, name, icon, desc, max, cost: { base, growth }, requires, stat, per, mode, pos });
+// extra: optional fields, e.g. { unlockPlanet: 1 } = only offered once you have reached that planet (0-based).
+const U = (id, branch, pos, name, icon, desc, stat, per, mode, max, base, growth, requires = [], extra = {}) =>
+  ({ id, branch, name, icon, desc, max, cost: { base, growth }, requires, stat, per, mode, pos, ...extra });
 
 export const UPGRADES = [
   // DRILL (col 0): speed, then the tier gates, then core damage and the late speed line.
-  U('drill-power', 'drill', [0, 0], 'Drill Bit', 'drill', 'Drill 25% faster per level.', 'drillPower', 0.25, 'mul', 20, 25, 1.5),
-  U('diamond-bit', 'drill', [0, 1], 'Diamond Bit', 'diamond-hard', 'Drill tier 2: cuts Bedrock. Needed to pass the Glacies shelf.', 'drillTier', 1, 'add', 1, 450, 1, ['drill-power']),
-  U('core-breaker', 'drill', [0, 2], 'Core Breaker', 'hammer-drop', '+25% damage to planet cores per level.', 'coreDmg', 0.25, 'add', 10, 120, 1.6, ['diamond-bit']),
-  U('plasma-bit', 'drill', [0, 3], 'Plasma Bit', 'laser-blast', 'Drill tier 3: cuts Deep Bedrock. Needed to pass the Verdance shelf.', 'drillTier', 1, 'add', 1, 7000, 1, ['diamond-bit']),
-  U('harmonic-drill', 'drill', [0, 4], 'Harmonic Drill', 'cogsplosion', 'Another x15% drill speed per level, stacks with Drill Bit.', 'drillPower', 0.15, 'mul', 8, 5000, 1.7, ['plasma-bit']),
-  U('core-bit', 'drill', [0, 5], 'Core Bit', 'needle-drill', 'Drill tier 4: cuts Mantle Bedrock. Needed to pass the Pyre shelf.', 'drillTier', 1, 'add', 1, 90000, 1, ['plasma-bit']),
+  U('drill-power', 'drill', [0, 0], 'Drill Bit', 'drill', 'Drill 25% faster per level.', 'drillPower', 0.25, 'mul', 20, 25, 1.68),
+  U('diamond-bit', 'drill', [0, 1], 'Diamond Bit', 'diamond-hard', 'Drill tier 2: cuts Bedrock. Needed to pass the Glacies shelf.', 'drillTier', 1, 'add', 1, 900, 1, ['drill-power'], { unlockPlanet: 1 }),
+  U('core-breaker', 'drill', [0, 2], 'Core Breaker', 'hammer-drop', '+25% damage to planet cores per level.', 'coreDmg', 0.25, 'add', 10, 120, 1.75, ['diamond-bit']),
+  U('plasma-bit', 'drill', [0, 3], 'Plasma Bit', 'laser-blast', 'Drill tier 3: cuts Deep Bedrock. Needed to pass the Verdance shelf.', 'drillTier', 1, 'add', 1, 15000, 1, ['diamond-bit'], { unlockPlanet: 2 }),
+  U('harmonic-drill', 'drill', [0, 4], 'Harmonic Drill', 'cogsplosion', 'Another x15% drill speed per level, stacks with Drill Bit.', 'drillPower', 0.15, 'mul', 8, 5000, 1.8, ['plasma-bit']),
+  U('core-bit', 'drill', [0, 5], 'Core Bit', 'needle-drill', 'Drill tier 4: cuts Mantle Bedrock. Needed to pass the Pyre shelf.', 'drillTier', 1, 'add', 1, 150000, 1, ['plasma-bit'], { unlockPlanet: 3 }),
   // FUEL (col 1)
-  U('fuel-tank', 'fuel', [1, 0], 'Fuel Tank', 'fuel-tank', '+15 s of fuel per level.', 'fuelMax', 15, 'add', 20, 20, 1.45),
-  U('fuel-injector', 'fuel', [1, 1], 'Fuel Injector', 'gas-pump', 'Drilling burns 8% less extra fuel per level.', 'drillFuel', -0.08, 'mul', 8, 60, 1.6, ['fuel-tank']),
-  U('cell-adapter', 'fuel', [1, 2], 'Cell Adapter', 'battery-pack', 'Fuel cells give +25% fuel per level.', 'fuelCellBonus', 0.25, 'add', 8, 80, 1.55, ['fuel-tank']),
-  U('idle-governor', 'fuel', [1, 3], 'Idle Governor', 'cog', 'Base fuel drain -5% per level.', 'fuelDrain', -0.05, 'mul', 8, 200, 1.65, ['fuel-injector']),
-  U('reserve-tank', 'fuel', [1, 4], 'Reserve Tank', 'jerrycan', 'Once per dive, refill +10 s when fuel runs dry.', 'reserveFuel', 10, 'add', 5, 400, 1.8, ['idle-governor']),
+  U('fuel-tank', 'fuel', [1, 0], 'Fuel Tank', 'fuel-tank', '+5 s of fuel per level.', 'fuelMax', 5, 'add', 14, 20, 1.62),
+  U('fuel-injector', 'fuel', [1, 1], 'Fuel Injector', 'gas-pump', 'Drilling burns 8% less extra fuel per level.', 'drillFuel', -0.08, 'mul', 8, 60, 1.75, ['fuel-tank']),
+  U('cell-adapter', 'fuel', [1, 2], 'Cell Adapter', 'battery-pack', 'Fuel cells give +15% fuel per level.', 'fuelCellBonus', 0.15, 'add', 6, 80, 1.7, ['fuel-tank']),
+  U('idle-governor', 'fuel', [1, 3], 'Idle Governor', 'cog', 'Base fuel drain -3% per level.', 'fuelDrain', -0.03, 'mul', 5, 200, 1.8, ['fuel-injector']),
+  U('reserve-tank', 'fuel', [1, 4], 'Reserve Tank', 'jerrycan', 'Once per dive, refill +8 s when fuel runs dry.', 'reserveFuel', 8, 'add', 3, 400, 2.2, ['idle-governor']),
   // HULL (col 2)
-  U('hull-plating', 'hull', [2, 0], 'Hull Plating', 'layered-armor', '+25 hull per level.', 'hullMax', 25, 'add', 15, 30, 1.5),
+  U('hull-plating', 'hull', [2, 0], 'Hull Plating', 'layered-armor', '+25 hull per level.', 'hullMax', 25, 'add', 15, 30, 1.6),
   U('gas-filter', 'hull', [2, 1], 'Gas Filter', 'gas-mask', 'Blocks 10% of gas and spore damage per level.', 'gasFilter', 0.1, 'add', 8, 50, 1.55, ['hull-plating']),
   U('critter-armor', 'hull', [2, 2], 'Spiked Skirt', 'spiked-armor', 'Blocks 10% of critter damage per level.', 'armor', 0.1, 'add', 8, 300, 1.6, ['gas-filter']),
   U('heat-shield', 'hull', [2, 3], 'Heat Shield', 'fire-shield', 'Blocks 10% of lava and acid heat per level.', 'heatShield', 0.1, 'add', 9, 1500, 1.6, ['critter-armor']),
   // CARGO (col 3)
-  U('cargo-bay', 'cargo', [3, 0], 'Cargo Bay', 'cargo-crate', '+6 ore slots per level.', 'cargoMax', 6, 'add', 20, 20, 1.45),
-  U('compactor', 'cargo', [3, 1], 'Ore Compactor', 'anvil-impact', '+10% ore slots per level (after Cargo Bay).', 'cargoMax', 0.1, 'mul', 8, 250, 1.65, ['cargo-bay']),
+  U('cargo-bay', 'cargo', [3, 0], 'Cargo Bay', 'cargo-crate', '+4 ore slots per level.', 'cargoMax', 4, 'add', 16, 20, 1.62),
+  U('compactor', 'cargo', [3, 1], 'Ore Compactor', 'anvil-impact', '+8% ore slots per level (after Cargo Bay).', 'cargoMax', 0.08, 'mul', 6, 250, 1.8, ['cargo-bay']),
   U('wreck-insurance', 'cargo', [3, 2], 'Wreck Insurance', 'receive-money', 'Keep +10% more cargo when wrecked (from 50%).', 'wreckKeep', 0.1, 'add', 4, 150, 1.9, ['cargo-bay']),
   // SENSORS (col 4)
-  U('radar', 'sensors', [4, 0], 'Radar Range', 'radar-sweep', '+1 cell of radar per level.', 'radar', 1, 'add', 6, 40, 1.7),
+  U('radar', 'sensors', [4, 0], 'Radar Range', 'radar-sweep', '+1 cell of radar per level.', 'radar', 1, 'add', 6, 40, 1.9),
   U('ore-scanner', 'sensors', [4, 1], 'Ore Scanner', 'radar-dish', 'See ores 2 cells further than radar per level.', 'oreSense', 2, 'add', 4, 120, 1.8, ['radar']),
   U('artifact-sense', 'sensors', [4, 2], 'Relic Sense', 'crystal-eye', 'Reveal artifacts and fossils within 6 cells per level.', 'artifactSense', 6, 'add', 3, 400, 2.2, ['ore-scanner']),
   // UTILITY (col 5)
   U('bombs', 'utility', [5, 0], 'Charges', 'dynamite', '+1 bomb per dive (3x3 blast, clears bedrock).', 'bombs', 1, 'add', 6, 60, 1.6),
   U('bomb-radius', 'utility', [5, 1], 'Shaped Charge', 'cluster-bomb', 'Bomb blast +1 cell radius (5x5, then 7x7).', 'bombRadius', 1, 'add', 2, 600, 4, ['bombs']),
-  U('thrusters', 'utility', [5, 2], 'Thrusters', 'rocket-thruster', 'Move through open tunnels 6% faster per level.', 'moveTime', -0.06, 'mul', 8, 90, 1.6, ['bombs']),
+  U('thrusters', 'utility', [5, 2], 'Thrusters', 'rocket-thruster', 'Move through open tunnels 6% faster per level.', 'moveTime', -0.06, 'mul', 8, 90, 1.75, ['bombs']),
   U('auto-repair', 'utility', [5, 3], 'Repair Arm', 'spanner', 'Repair 0.5 hull per second per level while diving.', 'hullRegen', 0.5, 'add', 6, 500, 1.8, ['thrusters']),
   // DRONES (col 6): idle income from best depth.
-  U('drone-bay', 'drones', [6, 0], 'Drone Bay', 'delivery-drone', '+1 mining drone. Earns from your best depth, even offline.', 'drones', 1, 'add', 10, 150, 1.75),
-  U('drone-chip', 'drones', [6, 1], 'Drone Chip', 'processor', 'Drones earn +25% per level.', 'droneRate', 0.25, 'mul', 10, 300, 1.7, ['drone-bay']),
+  U('drone-bay', 'drones', [6, 0], 'Drone Bay', 'delivery-drone', '+1 mining drone (max 8). Earns from your best depth, even offline.', 'drones', 1, 'add', 8, 150, 2.0),
+  U('drone-chip', 'drones', [6, 1], 'Drone Chip', 'processor', 'Drones earn +20% per level.', 'droneRate', 0.2, 'mul', 8, 300, 1.9, ['drone-bay']),
   U('drone-uplink', 'drones', [6, 2], 'Uplink Mast', 'aerial-signal', 'Offline drone income cap +1 hour per level (from 2).', 'idleCap', 1, 'add', 4, 600, 2, ['drone-chip']),
   // MARKET (col 7)
-  U('market-value', 'market', [7, 0], 'Ore Broker', 'trade', 'Ore sells for +10% per level.', 'oreMult', 0.1, 'add', 15, 50, 1.55),
-  U('crate-bonus', 'market', [7, 1], 'Salvage Rights', 'open-treasure-chest', 'Supply crates pay +25% per level.', 'crateBonus', 0.25, 'add', 8, 70, 1.55, ['market-value']),
+  U('market-value', 'market', [7, 0], 'Ore Broker', 'trade', 'Ore sells for +10% per level.', 'oreMult', 0.1, 'add', 15, 50, 1.7),
+  U('crate-bonus', 'market', [7, 1], 'Salvage Rights', 'open-treasure-chest', 'Supply crates pay +25% per level.', 'crateBonus', 0.25, 'add', 8, 70, 1.7, ['market-value']),
   U('bounty', 'market', [7, 2], 'Pest Bounty', 'wanted-reward', 'Critter bounties +50% per level.', 'bounty', 0.5, 'add', 6, 400, 1.7, ['crate-bonus']),
   U('appraiser', 'market', [7, 3], 'Appraiser', 'magnifying-glass', 'Fossils pay +25% per level.', 'fossilBonus', 0.25, 'add', 6, 300, 1.8, ['crate-bonus']),
 ];
@@ -296,14 +320,13 @@ export const UPGRADES = [
 // ---------------------------------------------------------------------------------------------
 export const PERKS = [
   { id: 'resonant-bit', name: 'Resonant Bit', icon: 'gears', desc: 'Drill 25% faster per level, forever.', cost: 1, max: 4, stat: 'drillPower', per: 0.25, mode: 'mul' },
-  { id: 'deep-tanks', name: 'Deep Tanks', icon: 'chemical-tank', desc: '+20% fuel capacity per level.', cost: 1, max: 4, stat: 'fuelMax', per: 0.2, mode: 'mul' },
+  { id: 'deep-tanks', name: 'Deep Tanks', icon: 'chemical-tank', desc: '+10% fuel capacity per level, forever.', cost: 1, max: 3, stat: 'fuelMax', per: 0.1, mode: 'mul' },
   { id: 'ablative-hull', name: 'Ablative Hull', icon: 'energy-shield', desc: '+30% hull per level.', cost: 1, max: 3, stat: 'hullMax', per: 0.3, mode: 'mul' },
   { id: 'ore-magnet', name: 'Ore Magnet', icon: 'magnet', desc: 'Ore sells for +20% per level.', cost: 2, max: 4, stat: 'oreMult', per: 0.2, mode: 'mul' },
   { id: 'fold-space', name: 'Folded Hold', icon: 'knapsack', desc: '+25% cargo slots per level.', cost: 1, max: 4, stat: 'cargoMax', per: 0.25, mode: 'mul' },
-  { id: 'drone-swarm', name: 'Drone Swarm', icon: 'nano-bot', desc: '+2 drones per level.', cost: 2, max: 3, stat: 'drones', per: 2, mode: 'add' },
+  { id: 'drone-swarm', name: 'Drone Swarm', icon: 'nano-bot', desc: '+1 drone per level, forever.', cost: 1, max: 3, stat: 'drones', per: 1, mode: 'add' },
   { id: 'core-lance', name: 'Core Lance', icon: 'atom-core', desc: '+50% core damage per level.', cost: 2, max: 4, stat: 'coreDmg', per: 0.5, mode: 'add' },
-  { id: 'quick-winch', name: 'Quick Winch', icon: 'rocket-flight', desc: 'Move 8% faster and burn 8% less idle fuel per level.', cost: 1, max: 3, stat: 'moveTime', per: -0.08, mode: 'mul',
-    also: [{ stat: 'fuelDrain', per: -0.08, mode: 'mul' }] }, // `also`: extra effects with the same level
+  { id: 'quick-winch', name: 'Quick Winch', icon: 'rocket-flight', desc: 'Move through tunnels 10% faster per level, forever.', cost: 1, max: 3, stat: 'moveTime', per: -0.1, mode: 'mul' },
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -358,39 +381,40 @@ export const FOSSILS = [
     lore: 'A segmented bottom-feeder with too many legs. It ate rust and died full.' },
   { id: 'coil-snail', name: 'Coil Snail', icon: 'nautilus-shell', planet: 0, credits: 90,
     lore: 'Its chambers are filled with quartz. Each one is a year it survived.' },
-  { id: 'frost-skipper', name: 'Frost Skipper', icon: 'fishbone', planet: 1, credits: 420,
+  { id: 'frost-skipper', name: 'Frost Skipper', icon: 'fishbone', planet: 1, credits: 300,
     lore: 'A thin fish that swam under the ice and froze mid-stroke. It still looks surprised.' },
-  { id: 'glass-eel', name: 'Glass Eel', icon: 'spiral-shell', planet: 1, credits: 500,
+  { id: 'glass-eel', name: 'Glass Eel', icon: 'spiral-shell', planet: 1, credits: 350,
     lore: 'A clear-bodied grazer that curled up to sleep through a winter that never ended.' },
-  { id: 'tusk-mole', name: 'Tusk Mole', icon: 'condylura-skull', planet: 1, credits: 600,
+  { id: 'tusk-mole', name: 'Tusk Mole', icon: 'condylura-skull', planet: 1, credits: 420,
     lore: 'A digger with a star of feelers on its snout. It tunnelled the same ice you do.' },
-  { id: 'canopy-glider', name: 'Canopy Glider', icon: 'archaeopteryx-fossil', planet: 2, credits: 2600,
+  { id: 'canopy-glider', name: 'Canopy Glider', icon: 'archaeopteryx-fossil', planet: 2, credits: 1300,
     lore: 'A feathered thing that rode spore winds between giant caps. Its wings span a whole cell.' },
-  { id: 'root-egg', name: 'Root Egg', icon: 'dinosaur-egg', planet: 2, credits: 3100,
+  { id: 'root-egg', name: 'Root Egg', icon: 'dinosaur-egg', planet: 2, credits: 1500,
     lore: 'Laid in a tangle of roots that grew straight through it. Whatever was inside became the forest.' },
-  { id: 'whorl-shell', name: 'Whorl Shell', icon: 'swirled-shell', planet: 2, credits: 3600,
+  { id: 'whorl-shell', name: 'Whorl Shell', icon: 'swirled-shell', planet: 2, credits: 1800,
     lore: 'A spiral house for something soft and patient. Mycelium threads still run along its ridges.' },
-  { id: 'ember-ray', name: 'Ember Ray', icon: 'pelvis-bone', planet: 3, credits: 16000,
+  { id: 'ember-ray', name: 'Ember Ray', icon: 'pelvis-bone', planet: 3, credits: 6000,
     lore: 'Hip bones of a flat swimmer that lived in lava lakes and basked on cooling crusts.' },
-  { id: 'cinder-jaw', name: 'Cinder Jaw', icon: 'jawbone', planet: 3, credits: 19000,
+  { id: 'cinder-jaw', name: 'Cinder Jaw', icon: 'jawbone', planet: 3, credits: 7000,
     lore: 'A jaw with teeth of black glass. It chewed rock, and the rock lost.' },
-  { id: 'furnace-titan', name: 'Furnace Titan', icon: 'sauropod-skeleton', planet: 3, credits: 23000,
+  { id: 'furnace-titan', name: 'Furnace Titan', icon: 'sauropod-skeleton', planet: 3, credits: 8500,
     lore: 'A long-necked giant sealed in basalt mid-stride. The heat of the world was its sunlight.' },
 ];
 
 // ---------------------------------------------------------------------------------------------
-// CRITTERS. hp = drill-seconds at drillPower 1 (x planet.danger), speed = cells per second, dmg = hull per hit
-// (x planet.danger, armor blocks), bounty = credits (x planet.scale x bounty stat), sense = cells at which it hunts the pod.
-// They tunnel through dirt toward the pod and hit on contact (about one hit per second while touching).
+// CRITTERS. hp = drill-seconds at drillPower 1 and dmg = hull per hit, both x planet.danger (armor blocks dmg).
+//  speed = cells per second while hunting (x0.3 while wandering), hitCooldown = seconds between hits,
+//  bounty = credits (x bounty stat; NOT scaled by planet, so each critter's bounty fits the world it lives on),
+//  sense = cells at which it hunts the pod, through = tile kinds it tunnels through [dirt, empty].
 // ---------------------------------------------------------------------------------------------
 export const CRITTERS = {
-  burrower: { name: 'Burrow Worm', icon: 'leeching-worm', hp: 1.5, speed: 1.2, dmg: 8, bounty: 25, sense: 6,
+  burrower: { name: 'Burrow Worm', icon: 'leeching-worm', hp: 2.5, speed: 1.2, dmg: 8, hitCooldown: 1, bounty: 50, sense: 6,
     lore: 'A blind ring-mouthed worm that follows vibration. Your drill is the loudest thing it has ever heard.' },
-  mite: { name: 'Rime Mite', icon: 'mite-alt', hp: 1.0, speed: 2.0, dmg: 5, bounty: 20, sense: 5,
-    lore: 'Small, fast and fond of warm metal. They come in pairs.' },
-  crawler: { name: 'Spore Crawler', icon: 'snail', hp: 2.5, speed: 0.8, dmg: 10, bounty: 30, sense: 7,
+  mite: { name: 'Rime Mite', icon: 'mite-alt', hp: 1.5, speed: 2.0, dmg: 5, hitCooldown: 0.8, bounty: 70, sense: 5, through: ['dirt', 'empty', 'ice'],
+    lore: 'Small, fast and fond of warm metal. It chews through refrozen ice as if it were snow.' },
+  crawler: { name: 'Spore Crawler', icon: 'snail', hp: 4, speed: 0.8, dmg: 9, hitCooldown: 1.2, bounty: 450, sense: 7,
     lore: 'A shelled grazer that carries a spore garden on its back and bites anything that is not a mushroom.' },
-  fireworm: { name: 'Magma Eel', icon: 'eel', hp: 3.0, speed: 1.6, dmg: 12, bounty: 35, sense: 8,
+  fireworm: { name: 'Magma Eel', icon: 'eel', hp: 8, speed: 1.6, dmg: 14, hitCooldown: 1, bounty: 2200, sense: 8,
     lore: 'It swims through molten rock as if it were water, and through your hull as if it were rock.' },
 };
 

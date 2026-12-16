@@ -20,7 +20,7 @@ const HARD = TILE_IDS.map((id) => {
   return typeof h === 'number' ? h : 1;
 });
 const WINDOW = 34;          // rows searched below the pod
-const REPLAN_MOVES = 1;     // re-plan every N cells entered (cheap: windowed search)
+const REPLAN_MOVES = 3;     // re-plan every N cells entered along a path (sooner if knocked off it)
 const DIRS = [['down', 0, 1], ['left', -1, 0], ['right', 1, 0]];
 
 // Stat weights for the shop: how much a level of an upgrade that raises this stat is worth.
@@ -79,6 +79,9 @@ export class Bot {
     this.stuck = 0;
     this.bombCool = 0;
     this.lastDir = null;
+    this.sincePlan = 0;
+    this.planCargo = -1;
+    this.goalSolid = false;
   }
 
   // ---------------------------------------------------------------- base
@@ -146,7 +149,9 @@ export class Bot {
     if (!this.playing || game.phase !== 'dive' || !game.dive || game.dive.over) return null;
     const d = game.dive;
     if (this.diveRef !== d) { this.resetDive(); this.diveRef = d; }
-    const st = this.st = game.stats();
+    // The dive keeps its own copy of the stats (logic: dive.stats); computing them every tick is slow.
+    if (!this.st || this.stDive !== d) { this.st = d.stats || game.stats(); this.stDive = d; }
+    const st = this.st;
     const cols = d.cols;
     const p = d.pod;
     const here = p.y * cols + p.x;
@@ -156,8 +161,14 @@ export class Bot {
     const cargoVal = this.cargoValue(d, st);
     if (d.hull <= Math.max(8, d.hullMax * 0.22) && cargoVal > 0) return { type: 'surface' };
 
-    if (here !== this.lastCell) { this.lastCell = here; this.moves++; this.stuck = 0; } else this.stuck += dt;
-    const needPlan = !this.path || this.pathAt !== here || this.stuck > 4;
+    if (here !== this.lastCell) {
+      this.lastCell = here; this.moves++; this.stuck = 0;
+      // Follow the planned path: drop the steps already taken.
+      if (this.path && this.path.length > 1 && this.path[1] === here) { this.path.shift(); this.pathAt = here; this.sincePlan++; }
+    } else this.stuck += dt;
+    const onPath = this.path && this.path[0] === here;
+    const targetGone = this.path && this.path.length > 1 && KIND[d.grid[this.path[this.path.length - 1]]] === 'empty' && this.goalSolid;
+    const needPlan = !onPath || this.sincePlan >= REPLAN_MOVES || targetGone || this.stuck > 4 || d.cargoCount !== this.planCargo;
     if (needPlan) {
       this.plan(game, d, st);
       this.stuck = 0;
@@ -323,12 +334,16 @@ export class Bot {
       } else if (bestNode >= 0 && bestScore >= deepScore * 0.8) goal = bestNode;
       else goal = deepNode;
     }
+    this.sincePlan = 0; this.planCargo = d.cargoCount;
     if (goal < 0 || goal === s) { this.path = null; this.pathAt = p.y * cols + p.x; return; }
     const path = [];
     for (let v = goal; v !== -1; v = prev[v]) { path.push(((v / cols) | 0) * cols + y0 * cols + (v % cols)); if (v === s) break; }
     path.reverse();
     this.path = path;
     this.pathAt = p.y * cols + p.x;
+    this.sincePlan = 0;
+    this.planCargo = d.cargoCount;
+    this.goalSolid = KIND[grid[path[path.length - 1]]] !== 'empty';
   }
 
   // Rough value per ore cell in the band at row y.

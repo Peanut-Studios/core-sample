@@ -5,6 +5,8 @@
 import * as D from '../game/js/data.js';
 import { Game } from '../game/js/logic.js';
 import { Bot } from '../game/js/bot.js';
+import os from 'node:os';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
 const { WORLD, TILES, TILE_IDS, PLANETS, UPGRADES, PERKS, ARTIFACTS, FOSSILS, CRITTERS, FACING, BASE_STATS, mustFlip, turnAngle } = D;
 const STEP = WORLD.step || 1 / 60;
@@ -31,7 +33,10 @@ function lab({ seed = 7, fill, credits = 0, buys = [] } = {}) {
   const d = g.dive;
   d.critters = [];
   const dirt = fill || PLANETS[g.meta.planet].bands[0].dirt;
-  const { x, y } = d.pod;
+  // park the pod a few rows underground so every neighbour (up included) is solid
+  const x = d.pod.x; const y = WORLD.surfaceRows + 6;
+  Object.assign(d.pod, { x, y, fx: x, fy: y, drilling: null, falling: false });
+  if ('move' in d.pod) d.pod.move = null;
   // put the pod in a cleared cell with a solid floor of `dirt` below everything
   for (let yy = Math.max(WORLD.surfaceRows, y - 2); yy < Math.min(d.rows - 1, y + 14); yy++) {
     for (let xx = 0; xx < d.cols; xx++) { d.grid[yy * d.cols + xx] = T(dirt); d.seen[yy * d.cols + xx] = 1; }
@@ -49,7 +54,7 @@ function stepFor(g, secs, until) {
 function timeToEnter(g, dir, max = 30) {
   const d = g.dive; const x0 = d.pod.x; const y0 = d.pod.y;
   g.setInput(dir);
-  const t = stepFor(g, max, () => g.dive.pod.x !== x0 || g.dive.pod.y !== y0);
+  const t = stepFor(g, max, () => !g.dive || g.dive.pod.x !== x0 || g.dive.pod.y !== y0);
   g.setInput(null);
   return g.dive && (g.dive.pod.x !== x0 || g.dive.pod.y !== y0) ? t : Infinity;
 }
@@ -57,8 +62,13 @@ function buyWithParents(g, id, depth = 0) {
   const u = UPGRADES.find((x) => x.id === id);
   if (!u || depth > 10) return false;
   for (const r of u.requires || []) if (g.upgradeLevel(r) < 1) buyWithParents(g, r, depth + 1);
+  // nodes gated to a later planet (unlockPlanet): pretend we got there for the purchase
+  const planet = g.meta.planet;
+  if (u.unlockPlanet != null && planet < u.unlockPlanet) g.meta.planet = u.unlockPlanet;
   g.meta.credits += g.upgradeCost(id);
-  return g.buy(id);
+  const ok = g.buy(id);
+  g.meta.planet = planet;
+  return ok;
 }
 const upgradeFor = (stat) => UPGRADES.find((u) => u.stat === stat);
 const collectEvents = (g, secs, dir) => {
@@ -109,7 +119,11 @@ function checkFacing() {
   const OK = ['left', 'right', 'up', 'down', 'front'];
   const icons = Object.values(CRITTERS).map((c) => c.icon);
   const podIcon = (D.POD && D.POD.icon) || 'drill';
-  const missing = [...icons, podIcon].filter((ic) => !OK.includes(FACING[ic]));
+  // The pod is rotated with turnAngle, so a diagonal (down-right etc.) is a valid declaration for it.
+  const DIAG = ['down-right', 'down-left', 'up-right', 'up-left'];
+  const missing = icons.filter((ic) => !OK.includes(FACING[ic]));
+  if (![...OK, ...DIAG].includes(FACING[podIcon])) missing.push(podIcon);
+  if (D.POD && D.POD.facing && D.POD.facing !== FACING[podIcon]) missing.push(`POD.facing ${D.POD.facing} != FACING.${podIcon} ${FACING[podIcon]}`);
   check(Object.keys(CRITTERS).length > 0, 'critters are defined');
   check(missing.length === 0, `every critter and the pod declare FACING${missing.length ? ` (missing: ${missing.join(', ')})` : ''}`);
   check(mustFlip('left', 'right') && mustFlip('right', 'left') && !mustFlip('right', 'right') && !mustFlip('front', 'left') && !mustFlip('down', 'left'),
@@ -271,14 +285,24 @@ function checkCargoAndBedrock() {
     const d4 = g4.dive;
     check(d4.bombs > 0, 'the bomb upgrade gives bombs');
     const b0 = d4.bombs;
+    const px = d4.pod.x; const py = d4.pod.y; // the pod falls into the crater afterwards: count around where it blew
     const ok = g4.bomb();
     stepFor(g4, 0.5);
     let cleared = 0;
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-      const x = d4.pod.x + dx; const y = d4.pod.y + dy;
+      const x = px + dx; const y = py + dy;
       if (x >= 0 && x < d4.cols && g4.dive.grid[y * d4.cols + x] === 0) cleared++;
     }
-    check(ok && g4.dive.bombs === b0 - 1 && cleared >= 7, `a bomb clears the 3x3 around the pod (${cleared} open)`);
+    check(ok && g4.dive.bombs === b0 - 1 && cleared === 9, `a bomb clears the 3x3 around the pod (${cleared} of 9 open)`);
+    // GAME.md: bombs are how you get past bedrock you cannot drill yet (data.js: "Bombs clear everything except lava and core")
+    const g5 = lab({ buys: [bu.id] });
+    const d5 = g5.dive;
+    setCell(d5, d5.pod.x, d5.pod.y + 1, 'bedrock');
+    const tier5 = g5.stats().drillTier;
+    g5.bomb();
+    check(tier5 < TILES.bedrock.tier && g5.dive.grid[(d5.pod.y + 1) * d5.cols + d5.pod.x] !== T('bedrock'), `a bomb clears bedrock the drill cannot cut (tier ${tier5} vs ${TILES.bedrock.tier})`);
+    let guard = 0; while (g5.phase === 'dive' && g5.dive.bombs > 0 && guard++ < 20) g5.bomb();
+    check(g5.phase === 'dive' && g5.dive.bombs === 0 && !g5.bomb(), 'bombs run out');
   } else check(false, 'a bomb upgrade exists');
 }
 
@@ -338,10 +362,18 @@ function checkShop() {
   const ev = (g.buy(u.id), g.events);
   check(g.upgradeLevel(u.id) === 1 && g.meta.credits === 5 && ev.some((e) => e.type === 'buy'), 'buying spends the cost and adds a level');
   check(g.upgradeCost(u.id) === D.levelCost(u.cost, 1), 'the next level costs more');
-  const kid = UPGRADES.find((x) => (x.requires || []).length);
+  const kid = UPGRADES.find((x) => (x.requires || []).length && x.unlockPlanet == null && x.requires.every((r) => g.upgradeLevel(r) < 1));
   check(kid && !g.isUnlocked(kid.id) && !(g.meta.credits = 1e9, g.canBuy(kid.id)), 'a node needs its parents');
   for (const r of kid.requires) buyWithParents(g, r);
   check(g.isUnlocked(kid.id) && g.canBuy(kid.id), 'buying the parents unlocks it');
+  const gated = UPGRADES.find((x) => x.unlockPlanet > 0);
+  if (gated) {
+    const gg = new Game({ seed: 1 }); gg.meta.credits = 1e12;
+    for (const r of gated.requires || []) buyWithParents(gg, r);
+    const before = gg.isUnlocked(gated.id);
+    gg.meta.planet = gated.unlockPlanet;
+    check(!before && gg.isUnlocked(gated.id), `${gated.id} unlocks on planet ${gated.unlockPlanet + 1}, not before`);
+  }
   const top = new Game({ seed: 1 }); top.meta.credits = 1e12;
   for (let i = 0; i < u.max; i++) top.buy(u.id);
   check(top.upgradeLevel(u.id) === u.max && top.upgradeCost(u.id) === Infinity && !top.buy(u.id), 'levels stop at max');
@@ -377,25 +409,35 @@ function checkSave() {
   check(n.meta.credits === g.meta.credits, 'new Game({save}) loads a save');
 }
 
+const T0 = 1.7e12; // a realistic Date.now()
 function checkIdle() {
   const mk = () => {
     const g = new Game({ seed: 1 });
     const du = upgradeFor('drones');
     if (du) { buyWithParents(g, du.id); }
     g.meta.bestDepth[0] = 100;
-    g.touch(0);
+    g.touch(T0);
     return g;
   };
   const H = 3600 * 1000;
-  const e1 = mk().idleEarnings(1 * H);
-  const e2 = mk().idleEarnings(2 * H);
-  const e10 = mk().idleEarnings(10 * H);
+  const e1 = mk().idleEarnings(T0 + 1 * H);
+  const e2 = mk().idleEarnings(T0 + 2 * H);
+  const e10 = mk().idleEarnings(T0 + 10 * H);
   check(e1 > 0, `drones earn while away (${Math.round(e1)} in 1 h)`);
   check(e2 > e1 && near(e10, e2, 1e-6), `idle earnings cap at 2 h (${Math.round(e2)} at 2 h, ${Math.round(e10)} at 10 h)`);
-  const g = mk(); const c0 = g.meta.credits; const e = g.idleEarnings(H);
+  const g = mk(); const c0 = g.meta.credits; const e = g.idleEarnings(T0 + H);
   check(near(g.meta.credits, c0 + e, 1e-6), 'idle earnings are added to credits');
-  const z = new Game({ seed: 1 }); z.touch(0);
-  check(z.idleEarnings(H) === 0, 'no drones, no idle earnings');
+  const z = new Game({ seed: 1 }); z.touch(T0);
+  check(z.idleEarnings(T0 + H) === 0, 'no drones, no idle earnings');
+  // the Uplink Mast (idleCap stat) raises the cap by an hour per level
+  const up = upgradeFor('idleCap');
+  if (up) {
+    const u = mk(); buyWithParents(u, up.id); u.touch(T0);
+    const cap = u.stats().idleCap;
+    const rate = Game.fromJSON(u.toJSON()).idleEarnings(T0 + 1 * H);
+    const eu = u.idleEarnings(T0 + 10 * H);
+    check(cap > 2 && near(eu, rate * cap, rate * 0.05 + 2), `the idle cap follows the idleCap stat (${cap} h: ${Math.round(eu)}, expected about ${Math.round(rate * cap)})`);
+  }
 }
 
 function checkWorldGen() {
@@ -469,17 +511,29 @@ function campaign(seed, maxDives = 400) {
   // a final launch after the last crack wins
   if (!g.meta.won && g.meta.cracked[PLANETS.length - 1]) g.launch();
   res.won = !!g.meta.won;
-  res.game = g;
   return res;
 }
 
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : NaN; };
 const fmt = (v, w = 6) => String(v).padStart(w);
 
-function checkBot(nSeeds) {
+// Campaigns are independent: run them on worker threads (one per core) so 20 seeds stay fast.
+async function runCampaigns(seeds) {
+  const nw = Math.max(1, Math.min(seeds.length, os.availableParallelism ? os.availableParallelism() : os.cpus().length));
+  if (nw === 1 || process.env.NO_WORKERS) return seeds.map((s) => campaign(s));
+  const chunks = Array.from({ length: nw }, (_, i) => seeds.filter((_, j) => j % nw === i));
+  const parts = await Promise.all(chunks.map((chunk) => new Promise((resolve, reject) => {
+    const w = new Worker(new URL(import.meta.url), { workerData: { seeds: chunk } });
+    w.once('message', resolve); w.once('error', reject);
+    w.once('exit', (code) => { if (code) reject(new Error(`campaign worker exited ${code}`)); });
+  })));
+  const bySeed = new Map(parts.flat().map((r) => [r.seed, r]));
+  return seeds.map((s) => bySeed.get(s));
+}
+
+async function checkBot(nSeeds) {
   const t0 = Date.now();
-  const runs = [];
-  for (let s = 1; s <= nSeeds; s++) runs.push(campaign(s * 7919));
+  const runs = await runCampaigns(Array.from({ length: nSeeds }, (_, i) => (i + 1) * 7919));
   const secs = (Date.now() - t0) / 1000;
   console.log(`\nbalance: ${nSeeds} bot campaigns in ${secs.toFixed(1)} s`);
   console.log(' seed  crack1 crack2 crack3 crack4  dives  won  medDive  wreck%  fuel% surf%  ups@crack');
@@ -501,6 +555,14 @@ function checkBot(nSeeds) {
     return `${p.name}: ${ds.length ? Math.round(median(ds.map((d) => d.t))) : '-'} s median, ${ds.length ? Math.round(median(ds.map((d) => d.depth))) : '-'} m`;
   });
   console.log(`dives by planet: ${perPlanet.join(' | ')}`);
+  // Design targets that are not hard checks: warn so the content designer sees them.
+  PLANETS.forEach((p, i) => {
+    const ds = runs.flatMap((r) => r.dives.filter((d) => d.planet === i));
+    const m = median(ds.map((d) => d.t));
+    if (ds.length && (m < 40 || m > 200)) console.log(`WARN ${p.name}: median dive ${Math.round(m)} s is outside 40-200 s (GAME.md: a dive lasts 1 to 3 minutes)`);
+    const per = runs.map((r) => (r.cracks[i] ? r.cracks[i].dive - (i ? (r.cracks[i - 1] || { dive: 0 }).dive : 0) : NaN)).filter(Number.isFinite);
+    if (per.length) console.log(`     ${p.name}: cracked after ${median(per)} dives on the planet (median; min ${Math.min(...per)}, max ${Math.max(...per)})`);
+  });
   const allDives = runs.flatMap((r) => r.dives);
   const crack1 = runs.map((r) => (r.cracks[0] ? r.cracks[0].dive : Infinity));
   const wins = runs.map((r) => (r.won ? r.dives.length : Infinity));
@@ -512,7 +574,7 @@ function checkBot(nSeeds) {
   check(med >= 40 && med <= 200, `the median dive lasts 40 to 200 s (${med.toFixed(0)} s)`);
   check(wrecks < 0.2, `the bot rarely wrecks (${(wrecks * 100).toFixed(0)}%)`);
   check(runs.every((r) => !r.stuck), 'the bot never gets stuck at base');
-  check(secs < 120, `the campaigns run fast enough (${secs.toFixed(1)} s)`);
+  check(secs < 120, `the campaigns run fast enough (${secs.toFixed(1)} s on ${os.cpus().length} cores)`);
 }
 
 function checkIdlePlayer() {
@@ -527,20 +589,24 @@ function checkIdlePlayer() {
   check(g.phase === 'base' && g.lastHaul && g.lastHaul.total === 0 && g.meta.planet === 0, `an idle dive ends with nothing (${g.lastHaul && g.lastHaul.reason}, ${g.lastHaul && g.lastHaul.total})`);
 }
 
-const nSeeds = Number(process.argv[2] || process.env.SEEDS || 12);
-group('data', checkData);
-group('facing', checkFacing);
-group('drill', checkDrill);
-group('fuel', checkFuel);
-group('hull', checkHull);
-group('cargo and bedrock', checkCargoAndBedrock);
-group('core', checkCore);
-group('shop', checkShop);
-group('save', checkSave);
-group('idle earnings', checkIdle);
-group('world gen', checkWorldGen);
-group('idle player', checkIdlePlayer);
-group('bot campaigns', () => checkBot(nSeeds));
+if (!isMainThread) {
+  parentPort.postMessage(workerData.seeds.map((seed) => campaign(seed)));
+} else {
+  const nSeeds = Number(process.argv[2] || process.env.SEEDS || 20);
+  group('data', checkData);
+  group('facing', checkFacing);
+  group('drill', checkDrill);
+  group('fuel', checkFuel);
+  group('hull', checkHull);
+  group('cargo and bedrock', checkCargoAndBedrock);
+  group('core', checkCore);
+  group('shop', checkShop);
+  group('save', checkSave);
+  group('idle earnings', checkIdle);
+  group('world gen', checkWorldGen);
+  group('idle player', checkIdlePlayer);
+  try { await checkBot(nSeeds); } catch (e) { check(false, `bot campaigns: threw ${e && e.stack ? e.stack.split('\n').slice(0, 3).join(' | ') : e}`); }
 
-if (failures.length) { console.log(`PLAYTEST FAIL (${failures.length})`); for (const f of failures) console.log(`  - ${f}`); process.exit(1); }
-console.log('PLAYTEST PASS');
+  if (failures.length) { console.log(`PLAYTEST FAIL (${failures.length})`); for (const f of failures) console.log(`  - ${f}`); process.exit(1); }
+  console.log('PLAYTEST PASS');
+}

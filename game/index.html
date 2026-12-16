@@ -70,12 +70,7 @@
     <section class="col-right">
       <div class="panel side" id="side">
         <div class="side-base" id="sideBase">
-          <div class="tabs" id="tabs">
-            <button class="tab on" data-tab="rig"><span class="ci" data-icon="spanner"></span>THE RIG</button>
-            <button class="tab" data-tab="tech" id="tabTech"><span class="ci" data-icon="crystal-growth"></span>CORE TECH<i id="techCount"></i></button>
-          </div>
           <div class="tree-wrap" id="treeWrap"><div class="tree" id="tree"></div></div>
-          <div class="tech-wrap" id="techWrap" hidden><div class="tech" id="tech"></div></div>
           <div class="go">
             <button class="btn ink-b launch" data-act="launch" id="launchBtn" hidden><span class="ci" data-icon="rocket"></span><span id="launchLbl">LAUNCH</span></button>
             <button class="btn big dive" data-act="dive" id="diveBtn"><span class="ci" data-icon="drill"></span><span>DIVE<small id="diveSub">Dive #1</small></span></button>
@@ -96,9 +91,10 @@
               <button class="btn surface" data-act="surface" data-tip="&lt;h4&gt;Surface&lt;/h4&gt;Winch up now and keep the whole haul. (E)"><span class="ci" data-icon="return-arrow"></span><span>SURFACE</span><kbd>E</kbd></button>
             </div>
           </div>
+          <div class="dive-stats" id="diveStats"></div>
           <div class="panel-h"><span class="riso" data-text="THIS DIVE">THIS DIVE</span><span class="hint" id="diveTime">0:00</span></div>
           <div class="haul-live" id="haulLive"></div>
-          <div class="dive-stats" id="diveStats"></div>
+          <div class="dive-goal" id="diveGoal" data-tip="&lt;h4&gt;The core&lt;/h4&gt;Drill into it to damage it. Damage stays between dives."><span class="ci" data-icon="planet-core"></span><div class="bar"><i></i></div><b id="goalHp">100%</b><div class="gl"><b id="goalName">CORE</b><span id="goalDepth">240 m down</span></div></div>
         </div>
       </div>
     </section>
