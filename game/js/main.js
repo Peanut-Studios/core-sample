@@ -1,132 +1,396 @@
-// Wires the rules (logic.js), the canvas (scene.js) and the page together.
-import { RULES } from './data.js';
+// Wires the rules (logic.js), the canvas (scene.js), the sound (audio.js) and the page (ui*.js):
+// a fixed-step loop, input, saving, and the hooks for the browser smoke test.
+import { WORLD, PLANETS, UPGRADES } from './data.js';
 import { Game } from './logic.js';
-import { Scene, loadSprites, W, H } from './scene.js';
+import { Scene } from './scene.js';
+import { Audio } from './audio.js';
+import { UI } from './ui.js';
+import { $, iconSvg } from './ui-util.js';
 
-const $ = (id) => document.getElementById(id);
-const STEP = 1 / 60;
+const STEP = WORLD.step || 1 / 60;
+const SAVE_KEY = 'core-sample.save';
+const AUDIO_KEY = 'core-sample.audio';
 const params = new URLSearchParams(location.search);
-const BEST_KEY = 'slime-smack.best'; // SAMPLE: rename per game
+const SPEED = Math.max(1, Math.min(64, Number(params.get('speed')) || 1));
+const FRESH = params.has('fresh');
+const SEED = params.has('seed') ? Number(params.get('seed')) >>> 0 : null;
+const C = WORLD.cell || 20;
 
-const state = { phase: 'title', game: new Game(1) }; // title | play | over
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode */ } },
+  del(k) { try { localStorage.removeItem(k); } catch { /* ignore */ } },
+};
 
-const bestScore = () => Number(localStorage.getItem(BEST_KEY) || 0);
+const state = { phase: 'title', game: null, saveEnabled: params.get('save') !== 'late' };
+const audio = new Audio();
+const ui = new UI({ audio, speed: SPEED });
+const scene = new Scene($('scene'), $('floaters'));
 
-function render() {
+// ---------------------------------------------------------------- audio settings
+try {
+  const a = JSON.parse(store.get(AUDIO_KEY) || 'null');
+  if (a) { audio.setMuted(!!a.muted); if (typeof a.volume === 'number') audio.setVolume(a.volume); }
+} catch { /* ignore */ }
+function saveAudio() { store.set(AUDIO_KEY, JSON.stringify({ muted: audio.muted, volume: audio.volume })); }
+function syncMute() {
+  const b = $('muteBtn');
+  b.classList.toggle('off', audio.muted);
+  b.querySelector('.ci').innerHTML = iconSvg(audio.muted ? 'speaker-off' : 'speaker');
+  document.querySelector('.toggle[data-act="mute"]')?.classList.toggle('on', !audio.muted);
+}
+function toggleMute() { audio.setMuted(!audio.muted); saveAudio(); syncMute(); if (!audio.muted) audio.ui('click'); }
+
+// ---------------------------------------------------------------- saves
+function readSave() {
+  if (FRESH) return null;
+  if (params.get('save') === 'late') return lateSave();
+  try { const s = JSON.parse(store.get(SAVE_KEY) || 'null'); return s && s.meta ? s : null; } catch { return null; }
+}
+function save() {
   const g = state.game;
-  $('score').textContent = `${g.score}`;
-  $('best').textContent = `${bestScore()}`;
-  let h = '';
-  for (let i = 0; i < RULES.hearts; i++) h += `<img src="assets/sprites/heart.png" class="px ${i < g.hearts ? '' : 'gone'}" alt="">`;
-  $('hearts').innerHTML = h;
+  if (!g || state.phase !== 'play' || !state.saveEnabled) return;
+  g.touch(Date.now());
+  store.set(SAVE_KEY, JSON.stringify(g.toJSON()));
 }
 
-function modal(html) { $('modalCard').innerHTML = html; $('modal').classList.add('on'); }
-function closeModal() { $('modal').classList.remove('on'); }
-function banner(text, kind = '') {
-  const el = $('banner');
-  el.className = `banner ${kind}`;
-  el.textContent = text;
-  void el.offsetWidth;
-  el.classList.add('show');
+// A debug save on world 3 with a decent rig (?save=late, for screenshots and the smoke test).
+function lateSave() {
+  const g = new Game({ seed: SEED ?? 4242 });
+  const m = g.meta;
+  const lv = {
+    'drill-power': 12, 'diamond-bit': 1, 'plasma-bit': 1, 'core-breaker': 5, 'harmonic-drill': 3,
+    'fuel-tank': 12, 'fuel-injector': 5, 'cell-adapter': 4, 'idle-governor': 4, 'reserve-tank': 2,
+    'hull-plating': 9, 'gas-filter': 5, 'critter-armor': 4, 'heat-shield': 3,
+    'cargo-bay': 12, compactor: 4, 'wreck-insurance': 2, radar: 4, 'ore-scanner': 2, 'artifact-sense': 1,
+    bombs: 4, 'bomb-radius': 1, thrusters: 4, 'auto-repair': 2, 'drone-bay': 5, 'drone-chip': 4, 'drone-uplink': 1,
+    'market-value': 9, 'crate-bonus': 4, bounty: 2, appraiser: 2,
+  };
+  for (const u of UPGRADES) if (lv[u.id]) m.upgrades[u.id] = Math.min(u.max ?? 1, lv[u.id]);
+  m.planet = 2;
+  m.cracked = PLANETS.map((_, i) => i < 2);
+  m.coreHp = PLANETS.map((p, i) => (i < 2 ? 0 : i === 2 ? Math.round(p.core.hp * 0.62) : p.core.hp));
+  m.bestDepth = PLANETS.map((p, i) => (i < 2 ? p.depth * 2 : i === 2 ? 214 : 0));
+  m.credits = 48250; m.shards = 3;
+  m.perks = { 'resonant-bit': 2, 'deep-tanks': 1, 'ore-magnet': 1 };
+  m.artifacts = ['tuning-fork', 'surveyor-lens', 'rust-idol', 'iron-heart', 'snow-lantern', 'hollow-bell', 'violet-compass', 'spore-chalice'];
+  m.fossils = ['rustshell', 'plate-crawler', 'coil-snail', 'frost-skipper', 'glass-eel', 'tusk-mole', 'canopy-glider'];
+  m.dives = 6; m.totalDives = 41;
+  m.stats = { ...m.stats, oreMined: 1830, creditsEarned: 412000, cellsDrilled: 9100, bombsUsed: 37, wrecks: 3 };
+  m.lastSeen = 0;
+  return g.toJSON();
 }
 
-function start() {
-  const seed = params.has('seed') ? Number(params.get('seed')) : Math.floor(Math.random() * 1e9);
-  state.game = new Game(seed);
+// ---------------------------------------------------------------- flow
+function begin(game, { first = false, offline = 0 } = {}) {
+  state.game = game;
   state.phase = 'play';
-  closeModal();
-  banner('GO!');
-  render();
+  scene.setGame(game);
+  ui.setGame(game);
+  document.body.dataset.phase = game.phase;
+  ui.setPhase(game.phase);
+  acc = 0;
+  if (first) ui.modals.intro(game.meta.planet, { first: true });
+  if (offline > 0) ui.modals.offline(offline.credits ?? offline, offline.secs ?? 0);
+  save();
 }
 
-function smack(lane) {
-  if (state.phase !== 'play') return;
-  const hit = state.game.smack(lane);
-  scene.handle(state.game.events);
-  const btn = document.querySelector(`[data-lane="${lane}"]`);
-  btn.classList.add(hit ? 'flash' : 'miss');
-  setTimeout(() => btn.classList.remove('flash', 'miss'), 120);
-  render();
-  checkOver();
+function newGame() {
+  state.game = null; // nothing to save until the new game begins
+  store.del(SAVE_KEY);
+  ui.modals.close();
+  const g = new Game({ seed: SEED ?? undefined });
+  g.touch(Date.now());
+  begin(g, { first: true });
 }
 
-function checkOver() {
+function continueGame() {
+  const s = readSave();
+  ui.modals.close();
+  if (!s) { newGame(); return; }
+  const g = Game.fromJSON(s);
+  const last = g.meta.lastSeen || 0;
+  const credits = last ? g.idleEarnings(Date.now()) : 0;
+  g.touch(Date.now());
+  begin(g, { offline: credits > 0 ? { credits, secs: (Date.now() - last) / 1000 } : 0 });
+}
+
+function showTitle() {
+  state.phase = 'title';
+  document.body.dataset.phase = 'title';
+  const s = readSave();
+  let info = '';
+  if (s) {
+    const m = s.meta;
+    const p = PLANETS[m.planet | 0] || PLANETS[0];
+    info = `${p.name}, dive ${(m.totalDives | 0) + 1}, $${Math.floor(m.credits || 0).toLocaleString('en-US')}`;
+  }
+  ui.modals.title({ save: !!s, info });
+}
+
+function dive() {
   const g = state.game;
-  if (!g.over || state.phase !== 'play') return;
-  state.phase = 'over';
-  const newBest = g.score > bestScore();
-  if (newBest) localStorage.setItem(BEST_KEY, String(g.score));
-  banner('GAME OVER', 'lose');
-  setTimeout(() => modal(`<h1>GAME OVER</h1><p>You smacked <b>${g.score}</b> slimes${newBest ? ' — new best!' : '.'}</p>
-    <button class="btn gold fight" data-act="start">PLAY AGAIN</button>`), 900);
-  render();
+  if (!g || g.phase !== 'base' || ui.modals.open || state.pendingHaul) return false;
+  releaseAll();
+  const ok = g.startDive();
+  if (ok) { ui.setPhase('dive'); ui.nextTip(); }
+  else audio.ui('deny');
+  return ok;
+}
+function buy(id) {
+  const g = state.game;
+  if (!g) return false;
+  if (!g.buy(id)) { audio.ui('deny'); denyShake(`[data-buy="${id}"]`); return false; }
+  ui.retip?.();
+  save();
+  return true;
+}
+function buyPerk(id) {
+  const g = state.game;
+  if (!g) return false;
+  if (!g.buyPerk(id)) { audio.ui('deny'); denyShake(`[data-perk="${id}"]`); return false; }
+  ui.retip?.();
+  save();
+  return true;
+}
+function denyShake(sel) {
+  const el = document.querySelector(sel);
+  if (!el) return;
+  el.classList.remove('deny'); void el.offsetWidth; el.classList.add('deny');
+}
+function surface() { const ok = state.game?.surface(); releaseAll(); return ok; }
+function bomb() { return state.game?.bomb() || false; }
+function launch() {
+  const g = state.game;
+  if (!g || !g.canLaunch()) return false;
+  const wasWon = g.meta.won;
+  ui.modals.close();
+  if (!g.launch()) return false;
+  audio.ui('launch');
+  if (!wasWon && g.meta.won) ui.modals.win();
+  ui.modals.later(() => ui.modals.launchSeq(g.meta.planet, g.meta.endless));
+  save();
+  return true;
 }
 
+ui.onDiveEnd = (e) => {
+  releaseAll();
+  save();
+  const h = e.haul || state.game.lastHaul;
+  const reasonBanner = { wreck: ['HULL BREACHED', 'Half the cargo is lost', 'bad'], fuel: ['TANK DRY', 'The winch hauls you up', ''], surface: ['SURFACING', '', ''] }[h?.reason];
+  if (reasonBanner && h.reason !== 'surface') ui.banner(...reasonBanner);
+  state.pendingHaul = !!h; // no new dive until the haul modal is up
+  setTimeout(() => {
+    state.pendingHaul = false;
+    if (!h) return;
+    ui.modals.haul(h, () => {
+      ui.refreshBase(true);
+      if (h.cracked) ui.modals.later(() => ui.modals.crack(h));
+    });
+  }, SPEED > 1 ? 250 : (h?.reason === 'surface' ? 350 : 900));
+};
+
+// ---------------------------------------------------------------- input
+const held = []; // [{src, dir}] in press order; the last one wins
+function applyInput() {
+  const g = state.game;
+  const dir = held.length ? held[held.length - 1].dir : null;
+  if (g && g.phase === 'dive') g.setInput(dir);
+  for (const b of document.querySelectorAll('[data-dir]')) b.classList.toggle('held', b.dataset.dir === dir);
+}
+function press(src, dir) {
+  const i = held.findIndex((h) => h.src === src);
+  if (i >= 0) { if (held[i].dir === dir) return; held.splice(i, 1); }
+  held.push({ src, dir });
+  applyInput();
+}
+function release(src) {
+  const i = held.findIndex((h) => h.src === src);
+  if (i < 0) return;
+  held.splice(i, 1);
+  applyInput();
+}
+function releaseAll() { held.length = 0; applyInput(); state.game?.setInput(null); }
+
+for (const b of document.querySelectorAll('[data-dir]')) {
+  const src = `pad-${b.dataset.dir}`;
+  b.addEventListener('pointerdown', (ev) => { ev.preventDefault(); audio.unlock(); press(src, b.dataset.dir); });
+  b.addEventListener('mousedown', (ev) => { if (!held.some((h) => h.src === src)) { ev.preventDefault(); press(src, b.dataset.dir); } });
+  for (const t of ['pointerup', 'pointerleave', 'pointercancel', 'mouseup', 'lostpointercapture']) b.addEventListener(t, () => release(src));
+  b.addEventListener('contextmenu', (ev) => ev.preventDefault());
+}
+window.addEventListener('blur', releaseAll);
+
+// Hold on the canvas: drill toward the side of the pod you are pressing.
+const canvas = $('scene');
+let canvasPtr = null;
+function canvasDir(ev) {
+  const g = state.game;
+  if (!g?.dive) return null;
+  const r = canvas.getBoundingClientRect();
+  const s = scene.cssScale || r.width / 480;
+  const px = (g.dive.pod.fx * C + C / 2) * s, py = (g.dive.pod.fy * C + C / 2 - (scene.camY || 0)) * s;
+  const dx = ev.clientX - r.left - px, dy = ev.clientY - r.top - py;
+  if (Math.abs(dx) < C * s * 0.6 && Math.abs(dy) < C * s * 0.6) return 'down';
+  return Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up';
+}
+canvas.addEventListener('pointerdown', (ev) => {
+  if (state.game?.phase !== 'dive' || ui.modals.open) return;
+  canvasPtr = ev.pointerId;
+  canvas.setPointerCapture?.(ev.pointerId);
+  const d = canvasDir(ev); if (d) press('canvas', d);
+});
+canvas.addEventListener('pointermove', (ev) => { if (canvasPtr === ev.pointerId) { const d = canvasDir(ev); if (d) press('canvas', d); } });
+for (const t of ['pointerup', 'pointercancel']) canvas.addEventListener(t, () => { canvasPtr = null; release('canvas'); });
+
+const KEYDIR = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', ArrowDown: 'down', KeyS: 'down', ArrowUp: 'up', KeyW: 'up' };
+document.addEventListener('keydown', (ev) => {
+  audio.unlock();
+  if (ev.target?.tagName === 'INPUT') return;
+  if (ev.code === 'KeyM') { toggleMute(); return; }
+  if (ui.modals.open) {
+    if (ev.code === 'Escape') { ev.preventDefault(); ui.modals.escape(); }
+    return;
+  }
+  const g = state.game;
+  if (!g || state.phase !== 'play') return;
+  if (g.phase === 'dive') {
+    if (KEYDIR[ev.code]) { ev.preventDefault(); if (!ev.repeat) press(`key-${ev.code}`, KEYDIR[ev.code]); return; }
+    if (ev.code === 'Space') { ev.preventDefault(); if (!ev.repeat) bomb(); return; }
+    if (ev.code === 'KeyE') { ev.preventDefault(); surface(); return; }
+  } else if (ev.code === 'Enter' && !ev.repeat && document.activeElement === document.body) { ev.preventDefault(); dive(); }
+});
+document.addEventListener('keyup', (ev) => { if (KEYDIR[ev.code]) release(`key-${ev.code}`); });
+
+// ---------------------------------------------------------------- clicks
+document.addEventListener('pointerdown', () => audio.unlock(), { capture: true });
+document.addEventListener('click', (ev) => {
+  const t = ev.target.closest('[data-act],[data-buy],[data-perk]');
+  if (!t) {
+    if (ev.target === $('modal') && ui.modals.current?.closable && !['haul', 'crack'].includes(ui.modals.current.kind)) ui.modals.escape();
+    return;
+  }
+  if (t.dataset.buy) { buy(t.dataset.buy); return; }
+  if (t.dataset.perk) { buyPerk(t.dataset.perk); return; }
+  const act = t.dataset.act;
+  switch (act) {
+    case 'new':
+      audio.ui('click');
+      if (readSave() && !FRESH && state.saveEnabled) ui.modals.confirmNew(newGame, showTitle);
+      else newGame();
+      break;
+    case 'yes': ui.modals.current?.onYes?.(); break;
+    case 'continue':
+      if (ui.modals.current?.kind === 'title') continueGame();
+      else ui.modals.cont();
+      break;
+    case 'close': ui.modals.escape(); break;
+    case 'dive': dive(); break;
+    case 'surface': surface(); break;
+    case 'bomb': if (!bomb()) audio.ui('deny'); break;
+    case 'launch': launch(); break;
+    case 'codex': if (state.phase === 'play' && !(state.game?.phase === 'dive')) { ui.codexSeen = state.game.meta.artifacts.length + state.game.meta.fossils.length; ui.modals.codex(); } else if (state.game?.phase === 'dive') ui.toast('open-book', 'The codex opens at base.', 'info'); break;
+    case 'settings': if (ui.modals.current?.kind !== 'title') { releaseAll(); ui.modals.close(); ui.modals.settings(); } break;
+    case 'mute': toggleMute(); break;
+    case 'credits': ui.modals.credits(); break;
+    case 'reset':
+      ui.modals.confirmNew(() => { state.saveEnabled = false; store.del(SAVE_KEY); location.href = location.pathname; }, () => {});
+      break;
+    default: break;
+  }
+});
+document.addEventListener('input', (ev) => {
+  if (ev.target.id !== 'volume') return;
+  const v = Number(ev.target.value) / 100;
+  audio.setVolume(v);
+  if (v > 0 && audio.muted) { audio.setMuted(false); syncMute(); }
+  $('volTxt').textContent = `${Math.round(v * 100)}%`;
+  saveAudio();
+});
+document.addEventListener('change', (ev) => { if (ev.target.id === 'volume') audio.ui('click'); });
+
+// ---------------------------------------------------------------- layout
+const stageWrap = $('stageWrap');
+function fit() {
+  const col = document.querySelector('.col-left');
+  const wide = window.innerWidth > 1100;
+  const cw = col.clientWidth - 20;
+  let w = cw;
+  if (wide) {
+    const avail = col.clientHeight - 150 - 14 - 20;
+    w = Math.min(cw, Math.floor((avail * 16) / 9));
+  }
+  w = Math.max(240, w);
+  stageWrap.style.width = `${w}px`;
+  scene.resize(w - 4, ((w - 4) * 9) / 16, window.devicePixelRatio || 1);
+}
+window.addEventListener('resize', fit);
+
+// ---------------------------------------------------------------- loop
 let last = performance.now();
 let acc = 0;
+let saveT = 0;
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  if (state.phase === 'play') {
-    acc += dt;
-    while (acc >= STEP) {
+  const g = state.game;
+  if (g && state.phase === 'play' && !(g.phase === 'dive' && ui.modals.open)) {
+    acc += dt * SPEED;
+    let n = 0;
+    const cap = 12 * SPEED;
+    while (acc >= STEP && n < cap) {
       acc -= STEP;
-      state.game.step(STEP);
-      scene.handle(state.game.events);
-      if (state.game.events.length) render();
-      checkOver();
+      n++;
+      g.step(STEP);
+      const ev = g.events;
+      scene.handle(ev);
+      audio.handle(ev, g);
+      ui.handle(ev);
     }
+    if (n >= cap) acc = 0;
+    saveT += dt;
+    if (saveT > 10) { saveT = 0; save(); }
   }
+  ui.frame();
   scene.update(dt);
   scene.draw();
   requestAnimationFrame(frame);
 }
 
-document.addEventListener('click', (ev) => {
-  const t = ev.target.closest('[data-lane],[data-act]');
-  if (!t) return;
-  if (t.dataset.lane !== undefined) smack(Number(t.dataset.lane));
-  else if (t.dataset.act === 'start') start();
+document.addEventListener('visibilitychange', () => {
+  const g = state.game;
+  if (!g || state.phase !== 'play') return;
+  if (document.hidden) { releaseAll(); save(); return; }
+  const lastSeen = g.meta.lastSeen;
+  const secs = (Date.now() - lastSeen) / 1000;
+  const credits = secs > 30 ? g.idleEarnings(Date.now()) : 0;
+  g.touch(Date.now());
+  if (credits > 0) {
+    if (g.phase === 'base' && !ui.modals.open) ui.modals.offline(credits, secs);
+    else ui.toast('delivery-drone', `Drones earned <b>$${credits.toLocaleString('en-US')}</b> while you were away`, 'good');
+    save();
+  }
 });
-document.addEventListener('keydown', (ev) => {
-  const n = Number(ev.key);
-  if (n >= 1 && n <= RULES.lanes) smack(n - 1);
-  else if (ev.code === 'Space' && state.phase !== 'play') { ev.preventDefault(); start(); }
-});
+window.addEventListener('pagehide', save);
 
-// Tooltips: any element with data-tip (HTML allowed).
-const tip = $('tip');
-document.addEventListener('mousemove', (ev) => {
-  const el = ev.target.closest('[data-tip]');
-  if (!el) { tip.classList.remove('on'); return; }
-  tip.innerHTML = el.dataset.tip;
-  tip.classList.add('on');
-  tip.style.left = `${Math.min(window.innerWidth - tip.offsetWidth - 8, ev.clientX + 14)}px`;
-  tip.style.top = `${Math.min(window.innerHeight - tip.offsetHeight - 8, ev.clientY + 16)}px`;
-});
-
-// Whole-number scale for the canvas so pixels stay square.
-function fit() {
-  const wide = window.innerWidth > 1060;
-  const avail = wide ? window.innerWidth - 32 - 14 - 420 : window.innerWidth - 40;
-  const availH = window.innerHeight - 70 - 140;
-  const s = Math.max(1, Math.min(4, Math.floor(avail / W), Math.max(2, Math.floor(availH / H))));
-  document.documentElement.style.setProperty('--s', s);
-  scene.scale = s;
-}
-
-$('lanes').innerHTML = Array.from({ length: RULES.lanes }, (_, i) => `<button class="btn lane" data-lane="${i}">SMACK<kbd>${i + 1}</kbd></button>`).join('');
-const sprites = await loadSprites(['slime', 'heart', 'coin', 'grass', 'tree']);
-await document.fonts.ready;
-const scene = new Scene($('scene'), sprites, $('floaters'));
+// ---------------------------------------------------------------- boot
+await document.fonts.ready.catch(() => {});
+const boot = new Game({ seed: SEED ?? 1 });
+scene.setGame(boot);
+ui.setGame(boot);
+state.game = null;
+document.body.dataset.phase = 'title';
+syncMute();
 fit();
-window.addEventListener('resize', fit);
-render();
-modal(`<div class="hero-row"><img src="assets/sprites/slime.png" class="px" alt=""></div><h1>SLIME<br>SMACK</h1>
-  <p>Smack the slime's lane before it escapes.</p><button class="btn gold fight" data-act="start">PLAY</button>`);
+requestAnimationFrame(() => { fit(); });
+new ResizeObserver(() => fit()).observe(document.querySelector('.col-left'));
+showTitle();
 requestAnimationFrame(frame);
 
 // Hooks for the browser smoke test (tests/smoke.mjs). Keep these.
-window.__pw = { state, start, smack };
+window.__pw = {
+  get game() { return state.game || boot; },
+  state, start: newGame, cont: continueGame, dive, buy, buyPerk, surface, bomb, launch, ui, scene, audio,
+  setInput: (dir) => state.game?.setInput(dir),
+};
 document.body.dataset.ready = '1';

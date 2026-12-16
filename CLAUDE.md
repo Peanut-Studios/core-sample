@@ -2,9 +2,10 @@
 
 This repo is one small game made from the studio web template (`MiBingy/web-game-template`). Read `GAME.md` first: it is the design and the scope.
 
-## Scope (jam rules)
-- One core mechanic, one screen, a 1 to 3 minute loop. Ship in 2 to 4 days.
+## Scope
+- z asked for this game to be ambitious (2026-12-16): one core verb (drill) and a 1 to 3 minute dive, inside a long progression (4 planets, upgrade tree, codex). `GAME.md` is the scope.
 - Cut features before cutting polish. If it is not in `GAME.md`, it is out of scope.
+- `docs/ARCHITECTURE.md` is the contract between modules (state shape, events, data schema). Change it together with the code.
 
 ## Stack and layout
 - Plain JavaScript ES modules, HTML and CSS. No bundler, no framework, no build step: `game/` is the web build.
@@ -12,10 +13,12 @@ This repo is one small game made from the studio web template (`MiBingy/web-game
 - Keep the rules pure and runnable in Node (`data.js`, `logic.js`: no DOM). Drawing lives in `scene.js`, the page in `index.html` and `main.js`. Split `main.js` (for example a `ui.js`) once it grows past ~300 lines.
 - `window.__pw` exposes the game for the browser smoke test. Keep it working.
 
-## Look (the bar is the Relic Road artifact)
-- The interface is crisp HTML and CSS at full resolution: Press Start 2P for headings and buttons, VT323 for body text, dark panels with 2px borders, inset-shadow buttons, toasts, tooltips, modals, small animations.
-- Only the play area is pixel art: a 320x180 canvas scaled by whole numbers with `image-rendering: pixelated`. Sprites are 16x16 drawn at 2x (big things 3x or 4x).
-- Colors: the `:root` variables in `style.css`, plus the canvas theme in `data.js`. Imported art packs keep their own colors.
+## Look (risograph print; the quality bar is the Relic Road artifact)
+- This game is NOT pixel art. Everything is a risograph print: cream paper, two flat inks per planet that overprint (multiply), halftone dots, slight misregistration, paper grain.
+- The interface is crisp HTML and CSS: Archivo Black for headings and buttons, Space Mono for body text and numbers, paper panels with 2px ink borders, offset block-print shadows on buttons, toasts, tooltips, modals, small animations.
+- The play area is a 480x270 logical canvas drawn crisp at the device pixel ratio (vector paths, smoothing on), scaled to fit.
+- All sprites are game-icons.net silhouettes (CC BY 3.0). Name an icon as a quoted string in `game/js/*.js` or `index.html`, then run `node tools/import_icons.mjs` to regenerate `game/js/icons.js`.
+- Colors: the `:root` variables in `style.css`, plus each planet's inks in `data.js`.
 - Every asset not made in this repo gets a line in `CREDITS.md` with its source and license. No asset without a known license.
 
 ## Done means
@@ -31,6 +34,5 @@ This repo is one small game made from the studio web template (`MiBingy/web-game
 ## Starting a new game from this template
 - The template ships a tiny sample game, "Slime Smack". Everything marked `SAMPLE` is meant to be replaced: `data.js`, `logic.js`, `bot.js`, the play parts of `scene.js`, `index.html` and `main.js`, the checks in `tests/`, and `tools/cover.html`.
 - Keep the frame: top bar, stage panel, modal, tooltip, toasts, `style.css` base styles, `window.__pw`, `serve.mjs`, `verify.sh`, `ship.sh`, the workflows.
-- Pick sprites from `art_sources/atlas` (`tools/atlas_sheet.py` makes a contact sheet), list them in `tools/import_art.py`, and credit them.
-- Atlas sprites face all sorts of ways. Declare each character's `FACING` in `data.js` (check it by eye on the contact sheet) and draw with `drawSprite(..., want)` so every character looks at what it fights, in the scene, the UI (CSS `scaleX(-1)`) and the cover. The playtest checks every character declares it.
+- Icons face all sorts of ways. Declare each creature or vehicle icon's `FACING` in `data.js` (check it by eye) and mirror or rotate so the pod points its drill where it drills and every worm looks at the pod, in the scene, the UI and the cover. The playtest checks every character declares it.
 - Pocket Warband (`MiBingy/pocket-warband`) is the full reference game: shop, synergies, battle scene with projectiles and bosses, modals.

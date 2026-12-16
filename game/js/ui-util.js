@@ -1,0 +1,82 @@
+// Small helpers shared by the interface modules (ui.js, ui-shop.js, ui-modals.js).
+import { ICONS } from './icons.js';
+import { PLANETS, TILES } from './data.js';
+
+export const $ = (id) => document.getElementById(id);
+export const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// An inline game-icons.net silhouette (512x512 box). Unknown names draw a plain dot.
+export function iconSvg(name, cls = '') {
+  const d = ICONS[name];
+  if (!d) return `<svg class="ico ${cls}" viewBox="0 0 512 512" aria-hidden="true"><circle cx="256" cy="256" r="150"/></svg>`;
+  return `<svg class="ico ${cls}" viewBox="0 0 512 512" aria-hidden="true"><path d="${d}"/></svg>`;
+}
+// <span class="ci"> wrapper used everywhere in the page.
+export const ci = (name, cls = '') => `<span class="ci ${cls}">${iconSvg(name)}</span>`;
+
+// Fills every [data-icon] element under root with its icon (once).
+export function hydrateIcons(root = document) {
+  for (const el of root.querySelectorAll('[data-icon]')) {
+    if (el.dataset.iconDone === el.dataset.icon) continue;
+    el.innerHTML = iconSvg(el.dataset.icon);
+    el.dataset.iconDone = el.dataset.icon;
+  }
+}
+
+// 1,234 / 123.4K / 12.34M / 1.23B
+export function fmt(n) {
+  n = Math.floor(Number(n) || 0);
+  const a = Math.abs(n);
+  if (a < 100000) return n.toLocaleString('en-US');
+  if (a < 1e6) return `${(n / 1e3).toFixed(1)}K`;
+  if (a < 1e9) return `${(n / 1e6).toFixed(2)}M`;
+  return `${(n / 1e9).toFixed(2)}B`;
+}
+export const money = (n) => `$${fmt(n)}`;
+export function clock(s) {
+  s = Math.max(0, Math.floor(s));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+// Ore ink class: 'a' or 'b' from the tile, dark for specials.
+export const inkCls = (tileId) => (TILES[tileId]?.ink === 'b' ? 'b' : TILES[tileId]?.ink === 'a' ? 'a' : 'd');
+
+// Multiply two hex colors (what two overprinted inks make).
+function hexRgb(h) { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+export function multiplyHex(a, b) {
+  const A = hexRgb(a), B = hexRgb(b);
+  return `#${A.map((v, i) => Math.round((v * B[i]) / 255).toString(16).padStart(2, '0')).join('')}`;
+}
+
+// Switches the page inks to a planet.
+export function applyTheme(planetIndex) {
+  const p = PLANETS[planetIndex] || PLANETS[0];
+  const r = document.documentElement.style;
+  r.setProperty('--ink-a', p.inks.a);
+  r.setProperty('--ink-b', p.inks.b);
+  r.setProperty('--paper', p.inks.paper);
+  r.setProperty('--dark', p.inks.dark);
+  r.setProperty('--mix', multiplyHex(p.inks.a, p.inks.b));
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', p.inks.paper);
+  document.body.dataset.planet = p.id;
+}
+
+// Value shown for a stat in tooltips (drill power as x, fractions as %, ...).
+const PCT = new Set(['heatShield', 'gasFilter', 'armor', 'wreckKeep', 'shopDiscount']);
+const MULT = new Set(['drillPower', 'oreMult', 'coreDmg', 'bounty', 'fuelCellBonus', 'crateBonus', 'fossilBonus']);
+export function statText(stat, v) {
+  if (v == null || Number.isNaN(v)) return '-';
+  if (PCT.has(stat)) return `${Math.round(v * 100)}%`;
+  if (MULT.has(stat)) return `x${(Math.round(v * 100) / 100).toFixed(2)}`;
+  if (stat === 'moveTime') return `${v.toFixed(3)} s/cell`;
+  if (stat === 'fuelMax' || stat === 'reserveFuel') return `${Math.round(v)} s`;
+  if (stat === 'drillFuel' || stat === 'fuelDrain') return `${v.toFixed(2)}/s`;
+  if (stat === 'hullRegen') return `${v.toFixed(1)}/s`;
+  if (stat === 'droneRate') return `$${(v * 1000).toFixed(2)}/km`;
+  if (stat === 'idleCap') return `${Math.round(v)} h`;
+  if (stat === 'drillTier') return `tier ${Math.round(v)}`;
+  if (stat === 'bombRadius') { const s = Math.round(v) * 2 + 1; return `${s}x${s}`; }
+  if (stat === 'oreSense' || stat === 'artifactSense' || stat === 'radar') return `${Math.round(v)} cells`;
+  return Number.isInteger(v) ? `${v}` : `${Math.round(v * 100) / 100}`;
+}

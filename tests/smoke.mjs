@@ -1,5 +1,5 @@
-// Browser smoke test: serves the game, lets the playtest bot play a whole game
-// through real clicks, fails on any script error, and saves screenshots.
+// Browser smoke test: serves the game, lets the playtest bot play dives and buy upgrades
+// through real clicks, fails on any script error, and saves screenshots to build/screens/.
 // Run: node tests/smoke.mjs [dir]   (dir defaults to game/; verify.sh passes build/web)
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -8,48 +8,217 @@ import { serve } from '../tools/serve.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const dir = process.argv[2] || 'game';
 const OUT = 'build/screens';
+const DIVES = 3;
 fs.mkdirSync(OUT, { recursive: true });
 
 const server = await serve(dir);
+const base = `http://127.0.0.1:${server.address().port}/`;
 const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
 const errors = [];
-page.on('pageerror', (e) => errors.push(String(e)));
-page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-page.on('requestfailed', (r) => errors.push(`request failed: ${r.url()}`));
 const failures = [];
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what); };
+const started = Date.now();
+const log = (...a) => console.log(`  [${((Date.now() - started) / 1000).toFixed(0)}s]`, ...a);
 
-try {
-  await page.goto(`http://127.0.0.1:${server.address().port}/?seed=4242`);
+async function newPage(viewport = { width: 1280, height: 720 }) {
+  const page = await browser.newPage({ viewport });
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e}`));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+  page.on('requestfailed', (r) => errors.push(`request failed: ${r.url()}`));
+  page.on('response', (r) => { if (r.status() >= 400) errors.push(`HTTP ${r.status()}: ${r.url()}`); });
+  return page;
+}
+async function open(page, query) {
+  await page.goto(`${base}?${query}`);
   await page.waitForSelector('body[data-ready="1"]', { timeout: 15000 });
   await page.waitForTimeout(400);
-  await page.screenshot({ path: `${OUT}/1-title.png` });
-  await page.evaluate(async () => { const m = await import('./js/bot.js'); window.__bot = new m.Bot(); });
-  await page.click('[data-act="start"]');
-  // SAMPLE: the bot watches the game state and clicks the real lane buttons.
-  let shot = false;
-  for (let i = 0; i < 4000; i++) {
-    const s = await page.evaluate(() => ({ phase: window.__pw.state.phase, score: window.__pw.state.game.score }));
-    if (s.phase !== 'play') break;
-    const act = await page.evaluate(() => window.__bot.decide(window.__pw.state.game, 0.05));
-    if (act) await page.click(`[data-lane="${act.lane}"]`);
-    if (!shot && s.score >= 5) { await page.screenshot({ path: `${OUT}/2-play.png` }); shot = true; }
-    await page.waitForTimeout(30);
+}
+const shot = (page, name) => page.screenshot({ path: `${OUT}/${name}.png` });
+const visible = async (page, sel) => { const el = await page.$(sel); return !!el && (await el.isVisible()); };
+const state = (page) => page.evaluate(() => {
+  const g = window.__pw.game;
+  return { phase: g.phase, credits: g.meta.credits, dives: g.meta.totalDives ?? g.meta.dives, planet: g.meta.planet,
+    time: g.dive ? g.dive.time : 0, over: g.dive ? g.dive.over : false, upgrades: JSON.stringify(g.meta.upgrades),
+    earned: g.meta.stats ? g.meta.stats.creditsEarned : 0 };
+});
+// Click whatever closes the open modal (haul, crack, offline earnings...). Returns true if it clicked.
+async function closeModals(page) {
+  for (const sel of ['[data-act="continue"]', '[data-act="launch"]', '[data-act="close"]']) {
+    const els = await page.$$(sel);
+    for (const el of els) if (await el.isVisible()) { await el.click(); await page.waitForTimeout(250); return true; }
   }
-  await page.waitForTimeout(1200);
-  await page.screenshot({ path: `${OUT}/3-over.png` });
-  const score = await page.evaluate(() => window.__pw.state.game.score);
-  console.log(`smoke: score ${score}`);
-  check((await page.evaluate(() => window.__pw.state.phase)) === 'over', 'the bot plays a whole game by clicking the real page');
-  check(score >= 5, 'the bot scores in the browser');
-  check(await page.isVisible('#modal.on [data-act="start"]'), 'the game over screen offers a new game');
+  return false;
+}
+async function centre(page, sel) {
+  const el = await page.$(sel);
+  if (!el || !(await el.isVisible())) return null;
+  const b = await el.boundingBox();
+  return b ? { x: b.x + b.width / 2, y: b.y + b.height / 2 } : null;
+}
+
+// Plays one dive with real input: holds D-pad buttons with the mouse and clicks bomb/surface.
+async function playDive(page, { deepShot } = {}) {
+  let held = null;
+  let lastT = 0;
+  let shot3 = false;
+  const t0 = Date.now();
+  while (Date.now() - t0 < 70000) {
+    // one round trip: read the state and ask the bot (the bot only reads the game; input goes through the page)
+    const { s, act } = await page.evaluate((last) => {
+      const g = window.__pw.game;
+      const st = { phase: g.phase, time: g.dive ? g.dive.time : 0 };
+      const a = g.phase === 'dive' ? window.__bot.decide(g, Math.max(0.016, st.time - last)) : null;
+      return { s: st, act: a };
+    }, lastT);
+    if (s.phase !== 'dive') break;
+    lastT = s.time;
+    if (act && act.type === 'input' && act.dir !== held) {
+      if (held) await page.mouse.up();
+      held = null;
+      if (act.dir) {
+        const c = await centre(page, `[data-dir="${act.dir}"]`);
+        if (c) { await page.mouse.move(c.x, c.y); await page.mouse.down(); held = act.dir; }
+      }
+    } else if (act && (act.type === 'bomb' || act.type === 'surface')) {
+      if (held) { await page.mouse.up(); held = null; }
+      const c = await centre(page, `[data-act="${act.type}"]`);
+      if (c) await page.mouse.click(c.x, c.y);
+    }
+    if (!shot3 && s.time > 6) { await shot(page, '3-dive'); shot3 = true; }
+    if (deepShot && s.time > 30 && !deepShot.done) { await shot(page, '4-dive-deep'); deepShot.done = true; }
+    await page.waitForTimeout(40);
+  }
+  if (held) await page.mouse.up();
+  return (await state(page)).phase !== 'dive';
+}
+
+// Does the base actions from bot.shop with real clicks. Returns the number of upgrades bought by click.
+async function shopByClicks(page) {
+  let bought = 0;
+  for (let k = 0; k < 4 && (await closeModals(page)); k++);
+  const acts = await page.evaluate(() => window.__bot.shop(window.__pw.game));
+  for (const a of acts) {
+    if (a.type === 'buy' || a.type === 'perk') {
+      const sel = a.type === 'buy' ? `[data-buy="${a.id}"]` : `[data-perk="${a.id}"]`;
+      const before = await page.evaluate(({ t, id }) => (t === 'buy' ? window.__pw.game.upgradeLevel(id) : (window.__pw.game.meta.perks[id] || 0)), { t: a.type, id: a.id });
+      const el = await page.$(sel);
+      if (!el) { log(`no ${sel} on the page`); continue; }
+      await el.scrollIntoViewIfNeeded();
+      await el.click({ timeout: 5000 });
+      await page.waitForTimeout(120);
+      const after = await page.evaluate(({ t, id }) => (t === 'buy' ? window.__pw.game.upgradeLevel(id) : (window.__pw.game.meta.perks[id] || 0)), { t: a.type, id: a.id });
+      if (after > before) bought++;
+      else log(`click on ${sel} did not buy it`);
+    } else if (a.type === 'launch') {
+      const c = await centre(page, '[data-act="launch"]');
+      if (c) await page.mouse.click(c.x, c.y);
+      await page.waitForTimeout(400);
+      await closeModals(page);
+    }
+  }
+  return bought;
+}
+
+try {
+  // ---------------------------------------------------------------- title, base, three dives
+  const page = await newPage();
+  await open(page, 'seed=4242&fresh&speed=4');
+  await shot(page, '1-title');
+  await page.evaluate(async () => { const m = await import('./js/bot.js'); window.__bot = new m.Bot({ seed: 4242 }); });
+  await page.click('[data-act="new"]');
+  await page.waitForTimeout(500);
+  await closeModals(page);
+  await shot(page, '2-base');
+  const s0 = await state(page);
+  check(s0.phase === 'base', `New game opens the base (${s0.phase})`);
+  let boughtByClick = 0;
+  let divesDone = 0;
+  let hauled = false;
+  const deepShot = { done: false };
+  for (let i = 0; i < DIVES; i++) {
+    boughtByClick += await shopByClicks(page);
+    if (i === 1) await shot(page, '6-shop-after');
+    const c = await centre(page, '[data-act="dive"]');
+    if (!c) { check(false, 'the DIVE button is visible at base'); break; }
+    await page.mouse.click(c.x, c.y);
+    await page.waitForTimeout(300);
+    const sd = await state(page);
+    if (sd.phase !== 'dive') { check(false, `clicking DIVE starts a dive (${sd.phase})`); break; }
+    const ended = await playDive(page, { deepShot: i === DIVES - 1 ? deepShot : null });
+    if (!ended) { check(false, `dive ${i + 1} ends within 70 s at speed 4`); break; }
+    divesDone++;
+    await page.waitForTimeout(900); // haul tally counts up
+    if (!hauled && (await visible(page, '[data-act="continue"]'))) { await shot(page, '5-haul'); hauled = true; }
+    for (let k = 0; k < 4 && (await closeModals(page)); k++);
+    log(`dive ${i + 1}: ${JSON.stringify(await page.evaluate(() => { const h = window.__pw.game.lastHaul; return h && { reason: h.reason, total: h.total, depth: h.depth, time: Math.round(h.time) }; }))}`);
+  }
+  if (!deepShot.done) await shot(page, '4-dive-deep');
+  const s1 = await state(page);
+  log(`after ${divesDone} dives: credits ${s1.credits}, earned ${s1.earned}, upgrades ${s1.upgrades}`);
+  check(divesDone === DIVES, `the bot plays ${DIVES} dives through the page (${divesDone})`);
+  check(hauled, 'the haul summary shows after a dive');
+  check(s1.earned > 0 || s1.credits > 0, `credits went up (earned ${s1.earned})`);
+  boughtByClick += await shopByClicks(page);
+  check(boughtByClick >= 1, `upgrades bought by clicking cards (${boughtByClick})`);
+  check(s1.phase === 'base', 'the bot is back at base');
+
+  // ---------------------------------------------------------------- codex
+  const codex = await centre(page, '[data-act="codex"]');
+  if (codex) {
+    await page.mouse.click(codex.x, codex.y);
+    await page.waitForTimeout(500);
+    await shot(page, '7-codex');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+    await closeModals(page);
+  } else check(false, 'a codex button [data-act="codex"] is on the page');
+  await page.close();
+
+  // ---------------------------------------------------------------- late game save
+  const late = await newPage();
+  await open(late, 'save=late&speed=4&seed=4242');
+  for (let k = 0; k < 3 && (await closeModals(late)); k++);
+  const sl = await state(late);
+  check(sl.planet >= 2, `?save=late loads a late save (planet ${sl.planet + 1})`);
+  await shot(late, '8-late');
+  const cd = await centre(late, '[data-act="dive"]');
+  if (cd) {
+    await late.mouse.click(cd.x, cd.y);
+    await late.evaluate(async () => { const m = await import('./js/bot.js'); window.__bot = new m.Bot({ seed: 7 }); });
+    const t0 = Date.now();
+    let held = null;
+    while (Date.now() - t0 < 8000) {
+      const a = await late.evaluate(() => (window.__pw.game.phase === 'dive' ? window.__bot.decide(window.__pw.game, 0.1) : null));
+      if (a && a.type === 'input' && a.dir !== held) {
+        if (held) await late.mouse.up();
+        held = null;
+        const c = a.dir && (await centre(late, `[data-dir="${a.dir}"]`));
+        if (c) { await late.mouse.move(c.x, c.y); await late.mouse.down(); held = a.dir; }
+      }
+      await late.waitForTimeout(50);
+    }
+    if (held) await late.mouse.up();
+    await shot(late, '8-late-dive');
+  }
+  await late.close();
+
+  // ---------------------------------------------------------------- narrow layout
+  const narrow = await newPage({ width: 390, height: 844 });
+  await open(narrow, 'seed=4242&fresh');
+  await shot(narrow, '9-narrow-title');
+  const nb = await narrow.$('[data-act="new"]');
+  if (nb) { await nb.click(); await narrow.waitForTimeout(500); await closeModals(narrow); }
+  await shot(narrow, '9-narrow');
+  const overflow = await narrow.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  check(overflow <= 2, `the narrow layout has no sideways scroll (${overflow}px)`);
+  await narrow.close();
 } catch (e) {
   failures.push(String(e));
   console.log(`FAIL ${e}`);
 }
-check(errors.length === 0, `no script errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
+check(errors.length === 0, `no script errors${errors.length ? `: ${[...new Set(errors)].slice(0, 8).join(' | ')}` : ''}`);
 await browser.close();
 server.close();
+console.log(`smoke took ${((Date.now() - started) / 1000).toFixed(0)} s`);
 if (failures.length) { console.log('SMOKE FAIL'); process.exit(1); }
 console.log(`SMOKE PASS (screenshots in ${OUT}/)`);
