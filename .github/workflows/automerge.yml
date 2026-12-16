@@ -35,6 +35,8 @@ jobs:
           sha=$(echo "$pr" | jq -r .head.sha)
           draft=$(echo "$pr" | jq -r .draft)
           hold=$(echo "$pr" | jq -r '[.labels[].name] | index("hold") != null')
+          same_repo=$(echo "$pr" | jq -r --arg r "$REPO" '.head.repo.full_name == $r')
+          if [ "$same_repo" != "true" ]; then echo "PR #$num comes from a fork: not auto-merging"; exit 0; fi
           if [ "$draft" = "true" ] || [ "$hold" = "true" ]; then echo "PR #$num is a draft or on hold"; exit 0; fi
           if [ "$sha" != "$HEAD_SHA" ]; then echo "PR #$num moved on since this build; waiting for the next one"; exit 0; fi
           title=$(echo "$pr" | jq -r .title)
