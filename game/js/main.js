@@ -96,6 +96,7 @@ function begin(game, { first = false, offline = 0 } = {}) {
 }
 
 function newGame() {
+  state.game = null; // nothing to save until the new game begins
   store.del(SAVE_KEY);
   ui.modals.close();
   const g = new Game({ seed: SEED ?? undefined });
@@ -129,7 +130,7 @@ function showTitle() {
 
 function dive() {
   const g = state.game;
-  if (!g || g.phase !== 'base' || ui.modals.open) return false;
+  if (!g || g.phase !== 'base' || ui.modals.open || state.pendingHaul) return false;
   releaseAll();
   const ok = g.startDive();
   if (ok) { ui.setPhase('dive'); ui.nextTip(); }
@@ -178,7 +179,9 @@ ui.onDiveEnd = (e) => {
   const h = e.haul || state.game.lastHaul;
   const reasonBanner = { wreck: ['HULL BREACHED', 'Half the cargo is lost', 'bad'], fuel: ['TANK DRY', 'The winch hauls you up', ''], surface: ['SURFACING', '', ''] }[h?.reason];
   if (reasonBanner && h.reason !== 'surface') ui.banner(...reasonBanner);
+  state.pendingHaul = !!h; // no new dive until the haul modal is up
   setTimeout(() => {
+    state.pendingHaul = false;
     if (!h) return;
     ui.modals.haul(h, () => {
       ui.refreshBase(true);
@@ -291,7 +294,7 @@ document.addEventListener('click', (ev) => {
     case 'mute': toggleMute(); break;
     case 'credits': ui.modals.credits(); break;
     case 'reset':
-      ui.modals.confirmNew(() => { store.del(SAVE_KEY); location.href = location.pathname; }, () => {});
+      ui.modals.confirmNew(() => { state.saveEnabled = false; store.del(SAVE_KEY); location.href = location.pathname; }, () => {});
       break;
     default: break;
   }

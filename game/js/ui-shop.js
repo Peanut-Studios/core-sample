@@ -197,7 +197,7 @@ export class Shop {
     const canLaunch = g.canLaunch();
     $('launchBtn').hidden = !canLaunch;
     const last = !m.won && m.planet >= PLANETS.length - 1;
-    $('launchLbl').textContent = canLaunch ? (last ? 'FINISH THE ROUTE' : `LAUNCH TO ${(PLANETS[m.planet + 1] || PLANETS[0]).name.toUpperCase()}`) : 'LAUNCH';
+    $('launchLbl').textContent = canLaunch ? (last ? 'FINISH THE ROUTE' : (m.won ? `ENDLESS ${(m.endless | 0) + 1}` : `LAUNCH TO ${(PLANETS[m.planet + 1] || PLANETS[0]).name.toUpperCase()}`)) : 'LAUNCH';
     $('diveSub').textContent = `Dive ${m.dives + 1} on ${p.name}${canLaunch ? ' (core cracked)' : ''}`;
   }
 }

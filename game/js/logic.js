@@ -342,6 +342,8 @@ function fitMeta(m) {
     while (arr.length < PLANETS.length) arr.push(base[k][arr.length]);
     out[k] = arr;
   }
+  out.coreMax = out.coreMax.map((v, i) => (v != null && Number.isFinite(+v) && +v > 0 ? +v : base.coreMax[i]));
+  out.coreHp = out.coreHp.map((v, i) => (v != null && v !== "" && Number.isFinite(+v) ? Math.min(Math.max(0, +v), out.coreMax[i]) : out.coreMax[i]));
   out.upgrades = { ...(m.upgrades || {}) };
   out.perks = { ...(m.perks || {}) };
   out.artifacts = [...(m.artifacts || [])];

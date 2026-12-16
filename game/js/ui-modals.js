@@ -1,6 +1,6 @@
 // Every modal of the page: title, intro, haul tally, core cracked, launch, win, offline earnings,
 // codex, settings and credits. One modal at a time; later ones wait in a queue.
-import { PLANETS, TILES, ARTIFACTS, FOSSILS, TEXT, WORLD } from './data.js';
+import { ENDLESS, PLANETS, TILES, ARTIFACTS, FOSSILS, TEXT, WORLD } from './data.js';
 import { $, esc, ci, fmt, money, clock, inkCls, statText } from './ui-util.js';
 
 const MPR = WORLD.metresPerRow || 2;
@@ -173,7 +173,7 @@ export class Modals {
   crack(h) {
     const g = this.game, m = g.meta;
     const last = !m.won && m.planet >= PLANETS.length - 1;
-    const nxt = last ? null : (m.planet + 1) % PLANETS.length;
+    const nxt = last ? null : (m.won ? Math.min(PLANETS.length - 1, ENDLESS.planet ?? PLANETS.length - 1) : (m.planet + 1) % PLANETS.length);
     const next = nxt != null ? `<div class="next-world">${orb(nxt)}<div><div class="kicker">Next world</div><div class="nw-name">${riso(PLANETS[nxt].name.toUpperCase())}</div><div class="nw-blurb">${esc(PLANETS[nxt].blurb)}</div></div></div>` : '';
     this.show('crack', `
       <div class="burst crack"><div class="rays"></div><div class="disc"></div>${ci('planet-core')}</div>

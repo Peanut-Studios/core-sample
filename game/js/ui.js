@@ -251,7 +251,7 @@ export class UI {
         }
         case 'drone-income': this.bump('chipCredits'); break;
         case 'dive-end': this.onDiveEnd?.(e); break;
-        case 'launch': this.planetShown = -1; this.syncPlanet(); this.shop.build(); this.refreshBase(true); break;
+        case 'win': case 'launch': this.planetShown = -1; this.syncPlanet(); this.shop.build(); this.refreshBase(true); break;
         default: break;
       }
     }
