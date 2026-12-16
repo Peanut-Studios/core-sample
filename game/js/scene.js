@@ -18,7 +18,7 @@
 import * as DATA from './data.js';
 import {
   palette, halftone, hatch, ANGLE, iconPath, withIcon, drawIconPrint, drawIcon, printText, blobPath,
-  hash2, grainTile, speckTile, coverageNoise, makeCanvas, rgba, mixHex, loadFonts, FONT_HEAD, FONT_MONO, hasIcon,
+  hash2, grainTile, speckTile, coverageNoiseRows, makeCanvas, rgba, mixHex, loadFonts, FONT_HEAD, FONT_MONO, hasIcon,
 } from './ink.js';
 
 export const VIEW_W = 480;
@@ -470,6 +470,11 @@ export class Scene {
     this.drawPod(ctx, d);
     this.drawParticles(ctx);
     ctx.restore();
+    this.drawMotes(ctx, cam, d);
+    // depth: the sheet darkens at the edges the deeper you go (cached per level)
+    const depthFrac = clamp((cam - SURF * C) / Math.max(1, (d.rows - SURF) * C - VIEW_H), 0, 1);
+    const lvl = Math.round(depthFrac * 5);
+    if (lvl > 0) ctx.drawImage(this.depthShade(lvl), 0, 0, VIEW_W, VIEW_H);
     // low fuel vignette
     const fuelFrac = d.fuelMax ? d.fuel / d.fuelMax : 1;
     if (fuelFrac < 0.25 && !d.over) {
@@ -480,10 +485,50 @@ export class Scene {
     if (hullFrac < 0.3 && !d.over) this.vignette(ctx, P.a, 0.35 * (0.5 + 0.5 * Math.sin(this.t * 6)));
   }
 
-  vignette(ctx, color, a) {
-    // stepped halftone rings, like a printed gradient
+  depthShade(lvl) {
+    const key = `deep${this.palKey}|${lvl}`;
+    if (!this.caches[key]) {
+      const k = this.k;
+      const cv = makeCanvas(VIEW_W * k, VIEW_H * k);
+      const c = cv.getContext('2d');
+      c.setTransform(k, 0, 0, k, 0, 0);
+      this.vignette(c, this.pal.dark, 0.06 + lvl * 0.045, 'source-over');
+      this.caches[key] = cv;
+    }
+    return this.caches[key];
+  }
+
+  // Drifting specks in front of the rock, with parallax: dust on Ferrum, snow on Glacies,
+  // spores on Verdance, embers on Pyre. Cheap: computed from a hash each frame.
+  drawMotes(ctx, cam, d) {
+    const P = this.pal, t = this.t;
+    const pi = d.planet ?? 0;
+    const n = 26;
     ctx.save();
     ctx.globalCompositeOperation = 'multiply';
+    for (let i = 0; i < n; i++) {
+      const par = 0.35 + hash2(i, 1, 71) * 0.5; // parallax: nearer motes move more
+      const vy = pi === 1 ? 6 + hash2(i, 2, 71) * 6 : pi >= 2 ? -(4 + hash2(i, 2, 71) * 7) : (hash2(i, 2, 71) - 0.5) * 4;
+      const H = VIEW_H + 20;
+      let y = (hash2(i, 3, 71) * H - cam * par + vy * t) % H; if (y < 0) y += H; y -= 10;
+      let x = hash2(i, 4, 71) * VIEW_W + Math.sin(t * (0.4 + par) + i) * 6 * par;
+      x = ((x % VIEW_W) + VIEW_W) % VIEW_W;
+      const r = (0.5 + par * 1.3) * (pi === 2 ? 1.4 : 1);
+      const tw = pi === 3 ? 0.5 + 0.5 * Math.sin(t * 5 + i * 2) : 1;
+      const col = i % 3 === 0 ? P.dark : i % 2 ? P.a : P.b;
+      ctx.globalAlpha = (pi === 0 ? 0.5 : 0.75) * tw;
+      ctx.fillStyle = col;
+      if (pi === 1) { star(ctx, x, y, r * 1.5); }
+      else if (pi === 3) { ctx.beginPath(); ctx.moveTo(x, y - r * 1.8); ctx.lineTo(x + r * 0.7, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r * 0.7, y); ctx.closePath(); ctx.fill(); }
+      else { ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill(); }
+    }
+    ctx.restore();
+  }
+
+  vignette(ctx, color, a, op = 'multiply') {
+    // stepped halftone rings, like a printed gradient
+    ctx.save();
+    ctx.globalCompositeOperation = op;
     const steps = 4;
     for (let i = 0; i < steps; i++) {
       const f = 1 - i * 0.07;
@@ -587,7 +632,7 @@ export class Scene {
         this.chunks.delete(far);
       }
       const canvas = makeCanvas(VIEW_W * this.k, CH * C * this.k);
-      ch = { canvas, grid: new Uint16Array(b - a), seen: new Uint8Array(b - a), noise: coverageNoise(canvas.width, canvas.height, 16, ci * 3 + 1, 0.5) };
+      ch = { canvas, grid: new Uint16Array(b - a), seen: new Uint8Array(b - a), noise: coverageNoiseRows(canvas.width, canvas.height, 16, 5, ci * 5, 1, 0.5) };
       this.chunks.set(ci, ch);
     }
     for (let i = a; i < b; i++) { ch.grid[i - a] = d.grid[i]; ch.seen[i - a] = d.seen ? d.seen[i] : 1; }
@@ -620,7 +665,9 @@ export class Scene {
       c.save();
       c.beginPath(); c.rect(0, clipY, L[n].width, clipH); c.clip();
       c.clearRect(0, clipY, L[n].width, clipH);
-      c.setTransform(k, 0, 0, k, 0, -oy * k);
+      // ink b is printed slightly off register (shifted here, so chunk edges stay covered)
+      if (n === 'b') c.setTransform(k, 0, 0, k, MIS[0] * k, (MIS[1] - oy) * k);
+      else c.setTransform(k, 0, 0, k, 0, -oy * k);
       L2[n] = c;
     }
     const A = L2.a, B = L2.b, D = L2.dark;
@@ -657,33 +704,115 @@ export class Scene {
         void useDirt;
       }
     }
-    // clumps and pebbles (drawn over dirt, carved away later where tunnels are)
+    // texture: each band has its own motif (soil clumps, clay strata, shale plates, crystal
+    // veins), darker with depth; pebbles everywhere. Carved away later where tunnels are.
     for (let y = ya; y <= yb; y++) {
       const dt = TILES[this.bandDirt(y)] || { ink: 'a', shade: 0.25 };
       const ik = dt.ink || 'a';
+      const ok = other[ik];
+      const bi = this.bandIndex(y);
+      const motif = bi % 4;
+      const base = dt.shade ?? 0.25;
+      // depth: a dark screen that thickens band by band
+      D.fillStyle = halftone(D, P.dark, 0.03 + bi * 0.035, k, ANGLE.dark, 2.6);
+      for (let x = 0; x < cols; x++) if (d.grid[y * cols + x] !== 0) D.fillRect(x * C, y * C, C, C);
+      if (motif === 1) {
+        // clay: continuous sediment layers across the row (world coords, so rows join)
+        for (let j = 0; j < 3; j++) {
+          const ly = y * C + 3 + j * 6.5 + hash2(y, j, 5) * 2;
+          const thick = 2.2 + hash2(y, j, 6) * 2.4;
+          const lay = new Path2D();
+          let on = false;
+          for (let X = 0; X <= VIEW_W; X += 5) {
+            const cx = Math.floor(X / C);
+            const solid = cx < cols && d.grid[y * cols + cx] !== 0;
+            const gap = hash2(Math.floor(X / 60), y * 3 + j, 7) < 0.14;
+            const yy = ly + Math.sin(X * 0.045 + y * 1.3 + j) * 1.6;
+            if (solid && !gap) { if (!on) { lay.moveTo(X, yy); on = true; } else lay.lineTo(X, yy); } else on = false;
+          }
+          const L = j === 1 ? ink[ok] : ink[ik];
+          L.strokeStyle = halftone(L, P[j === 1 ? ok : ik], j === 1 ? 0.3 : Math.min(0.75, base + 0.3), k, ANGLE[j === 1 ? ok : ik], 2.2);
+          L.lineWidth = thick; L.lineCap = 'round'; L.stroke(lay);
+          if (j === 2) { D.strokeStyle = rgba(P.dark, 0.28); D.lineWidth = 0.5; D.stroke(lay); }
+        }
+      }
       for (let x = 0; x < cols; x++) {
         if (d.grid[y * cols + x] === 0) continue;
         const h = hash2(x, y, 17);
-        if (h < 0.42) {
-          const r = 4 + hash2(x, y, 18) * 6;
-          const bx = x * C + hash2(x, y, 19) * C, by = y * C + hash2(x, y, 20) * C;
-          ink[ik].fillStyle = halftone(ink[ik], P[ik], (dt.shade ?? 0.25) + 0.2, k, ANGLE[ik], 2.6);
-          ink[ik].fill(blobPath(bx, by, r, 7, x * 31 + y, 0.3));
+        const X = x * C, Y = y * C;
+        if (motif === 0) {
+          if (h < 0.42) {
+            const r = 3 + hash2(x, y, 18) * 5;
+            const bx = X + hash2(x, y, 19) * C, by = Y + hash2(x, y, 20) * C;
+            ink[ik].fillStyle = halftone(ink[ik], P[ik], base + 0.16, k, ANGLE[ik], 2.6);
+            ink[ik].fill(blobPath(bx, by, r, 7, x * 31 + y, 0.3));
+          }
+          if (hash2(x, y, 23) < 0.22) {
+            // fine roots / fibres
+            const rx = X + hash2(x, y, 24) * C, ry = Y + hash2(x, y, 25) * C * 0.5;
+            D.strokeStyle = rgba(P.dark, 0.45); D.lineWidth = 0.55; D.lineCap = 'round';
+            D.beginPath(); D.moveTo(rx, ry);
+            D.bezierCurveTo(rx + 3, ry + 4, rx - 3, ry + 7, rx + 1 + hash2(x, y, 26) * 3, ry + 11);
+            D.moveTo(rx + 0.5, ry + 5); D.lineTo(rx + 4, ry + 7.5);
+            D.stroke();
+          }
+        } else if (motif === 2) {
+          if (h < 0.6) {
+            // shale: thin lens-shaped flakes lying flat, a dark shadow under each
+            const n = 1 + (h < 0.25 ? 1 : 0);
+            for (let j = 0; j < n; j++) {
+              const w = 10 + hash2(x, y, 29 + j) * 12, th = 1.6 + hash2(x, y, 30 + j) * 1.6;
+              const px = X - 2 + hash2(x, y, 27 + j) * (C - 4), py = Y + 4 + j * 8 + hash2(x, y, 28 + j) * 6;
+              const tilt = (hash2(x, y, 38 + j) - 0.5) * 0.16;
+              const fl = new Path2D();
+              const cs = Math.cos(tilt), sn = Math.sin(tilt);
+              const P2 = (u, v) => [px + u * cs - v * sn, py + u * sn + v * cs];
+              fl.moveTo(...P2(0, 0)); fl.quadraticCurveTo(...P2(w / 2, -th * 1.4), ...P2(w, 0)); fl.quadraticCurveTo(...P2(w / 2, th * 1.2), ...P2(0, 0)); fl.closePath();
+              const L = j ? ink[ok] : ink[ik];
+              L.fillStyle = halftone(L, P[j ? ok : ik], j ? 0.4 : Math.min(0.8, base + 0.32), k, ANGLE[j ? ok : ik], 2.2);
+              L.fill(fl);
+              D.strokeStyle = rgba(P.dark, 0.5); D.lineWidth = 0.55;
+              D.beginPath(); D.moveTo(...P2(1, th * 0.5)); D.quadraticCurveTo(...P2(w / 2, th * 1.4), ...P2(w - 1, th * 0.5)); D.stroke();
+            }
+          }
+        } else if (motif === 3) {
+          if (h < 0.3) {
+            // crystal veins in the other ink
+            const vx = X + hash2(x, y, 31) * C, vy = Y + hash2(x, y, 32) * C;
+            const a = -0.6 + hash2(x, y, 33) * 0.5;
+            const l = 8 + hash2(x, y, 34) * 12;
+            ink[ok].strokeStyle = P[ok]; ink[ok].lineWidth = 0.9; ink[ok].lineCap = 'round';
+            ink[ok].beginPath(); ink[ok].moveTo(vx, vy);
+            ink[ok].lineTo(vx + Math.cos(a) * l * 0.5, vy + Math.sin(a) * l * 0.5 + 1.5);
+            ink[ok].lineTo(vx + Math.cos(a) * l, vy + Math.sin(a) * l);
+            ink[ok].stroke();
+          }
+          if (h > 0.8) {
+            // a little faceted crystal: ink b body, dark edge, paper facet
+            const qx = X + 4 + hash2(x, y, 35) * (C - 8), qy = Y + 4 + hash2(x, y, 36) * (C - 8);
+            const r = 2 + hash2(x, y, 37) * 1.6;
+            const cr = new Path2D(); cr.moveTo(qx, qy - r * 1.6); cr.lineTo(qx + r, qy); cr.lineTo(qx, qy + r * 1.2); cr.lineTo(qx - r, qy); cr.closePath();
+            ink[ok].fillStyle = P[ok]; ink[ok].fill(cr);
+            D.strokeStyle = rgba(P.dark, 0.7); D.lineWidth = 0.5; D.stroke(cr);
+          } else if (h > 0.45 && h < 0.6) {
+            const r = 3 + hash2(x, y, 18) * 4;
+            ink[ik].fillStyle = halftone(ink[ik], P[ik], base + 0.22, k, ANGLE[ik], 2.6);
+            ink[ik].fill(blobPath(X + hash2(x, y, 19) * C, Y + hash2(x, y, 20) * C, r, 6, x * 31 + y, 0.35));
+          }
         }
-        if (h > 0.6) {
+        if (h > 0.62) {
           const n = 1 + Math.floor(hash2(x, y, 21) * 3);
           for (let j = 0; j < n; j++) {
-            const px = x * C + 2 + hash2(x, y, 22 + j) * (C - 4), py = y * C + 2 + hash2(x, y, 30 + j) * (C - 4);
-            const pr = 0.7 + hash2(x, y, 40 + j) * 1.4;
-            const pc = hash2(x, y, 50 + j) < 0.5 ? D : ink[other[ik]];
-            pc.fillStyle = pc === D ? rgba(P.dark, 0.75) : P[other[ik]];
+            const px = X + 2 + hash2(x, y, 22 + j) * (C - 4), py = Y + 2 + hash2(x, y, 30 + j) * (C - 4);
+            const pr = 0.6 + hash2(x, y, 40 + j) * 1.3;
+            const pc = hash2(x, y, 50 + j) < 0.5 ? D : ink[ok];
+            pc.fillStyle = pc === D ? rgba(P.dark, 0.75) : P[ok];
             pc.fill(blobPath(px, py, pr, 5, x * 7 + y * 3 + j, 0.3));
           }
         }
-        if (hash2(x, y, 60) < 0.3) {
-          // a strata dash
-          const sx = x * C + hash2(x, y, 61) * 8, sy = y * C + 3 + hash2(x, y, 62) * (C - 6), len = 6 + hash2(x, y, 63) * 10;
-          D.strokeStyle = rgba(P.dark, 0.35); D.lineWidth = 0.6;
+        if (motif !== 1 && hash2(x, y, 60) < 0.25) {
+          const sx = X + hash2(x, y, 61) * 8, sy = Y + 3 + hash2(x, y, 62) * (C - 6), len = 6 + hash2(x, y, 63) * 10;
+          D.strokeStyle = rgba(P.dark, 0.3); D.lineWidth = 0.6;
           D.beginPath(); D.moveTo(sx, sy); D.quadraticCurveTo(sx + len / 2, sy + (hash2(x, y, 64) - 0.5) * 3, sx + len, sy); D.stroke();
         }
       }
@@ -766,6 +895,37 @@ export class Scene {
       B.fillStyle = halftone(B, P.b, 0.75, k, ANGLE.b, 2.4);
       B.fill(tun);
       B.restore();
+      // back wall: the strata carry on behind the tunnel as lighter streaks, rubble on the floors
+      clipG(D);
+      D.save(); D.clip(tun);
+      D.globalCompositeOperation = 'destination-out';
+      D.strokeStyle = 'rgba(0,0,0,0.38)'; D.lineCap = 'round';
+      for (let y = ya; y <= yb; y++) {
+        for (let j = 0; j < 3; j++) {
+          const ly = y * C + 4 + j * 6 + hash2(y, j, 81) * 2;
+          D.lineWidth = 0.5 + hash2(y, j, 82) * 0.8;
+          D.beginPath();
+          for (let X = 0; X <= VIEW_W; X += 6) { const yy = ly + Math.sin(X * 0.05 + y + j * 2) * 1.2; if (X === 0) D.moveTo(X, yy); else D.lineTo(X, yy); }
+          D.stroke();
+        }
+      }
+      D.restore();
+      D.restore();
+      for (let y = ya; y <= yb; y++) {
+        const fk = TILES[this.bandDirt(y)]?.ink || 'a';
+        for (let x = 0; x < cols; x++) {
+          if (d.grid[y * cols + x] !== 0 || y < SURF || open(x, y + 1)) continue;
+          const n = 2 + Math.floor(hash2(x, y, 83) * 3);
+          for (let j = 0; j < n; j++) {
+            const rx = x * C + 3 + hash2(x, y, 84 + j) * (C - 6), rr = 0.9 + hash2(x, y, 90 + j) * 1.5;
+            const ry = y * C + C - rr * 0.6 - 0.5;
+            const pb = blobPath(rx, ry, rr, 5, x * 11 + y * 5 + j, 0.3);
+            this.knock(L2, (c) => c.fill(pb));
+            ink[fk].fillStyle = halftone(ink[fk], P[fk], 0.7, k, ANGLE[fk], 2); ink[fk].fill(pb);
+            D.fillStyle = rgba(P.dark, 0.55); D.fill(blobPath(rx + 0.4, ry + 0.4, rr * 0.7, 5, x + y + j, 0.3));
+          }
+        }
+      }
     }
 
     // 3) cell contents
@@ -812,7 +972,7 @@ export class Scene {
     oc.fillRect(0, paperTop, out.width, out.height - paperTop);
     oc.globalCompositeOperation = 'multiply';
     oc.drawImage(L.a, 0, 0);
-    oc.drawImage(L.b, MIS[0] * k, MIS[1] * k);
+    oc.drawImage(L.b, 0, 0);
     oc.drawImage(L.dark, 0, 0);
     oc.restore();
   }
@@ -971,8 +1131,8 @@ export class Scene {
         } else if ((tt.kind === 'ore' || tt.kind === 'artifact') && seen) {
           const ph = (t * 0.5 + hash2(x, y, 77)) % 1;
           const big = tt.kind === 'artifact' || (tt.value || 0) >= 10;
-          if (ph < (big ? 0.25 : 0.1)) {
-            const s = Math.sin((ph / (big ? 0.25 : 0.1)) * Math.PI) * (big ? 3.4 : 2.4);
+          if (ph < (big ? 0.3 : 0.16)) {
+            const s = Math.sin((ph / (big ? 0.3 : 0.16)) * Math.PI) * (big ? 3.6 : 2.6);
             ctx.save(); ctx.globalCompositeOperation = 'source-over'; ctx.fillStyle = P.paper;
             star(ctx, cx + 4 + hash2(x, y, 78) * 3, cy - 5, s + 0.8);
             ctx.restore();
@@ -1412,13 +1572,13 @@ export class Scene {
     // cross-section of the ground: bands
     const bands = pl.bands || [];
     const depth = pl.depth || 120;
-    const bottom = BASE.coreY - BASE.coreR - 6;
+    const bottom = BASE.mantle;
     const yOf = (row) => G + (row / depth) * (bottom - G);
     const tops = [];
     bands.forEach((b, i) => {
       const t = TILES[b.dirt] || { ink: 'a', shade: 0.25 };
       const ik = t.ink || 'a', o = ik === 'a' ? 'b' : 'a';
-      const y0 = yOf(b.from), y1 = i === bands.length - 1 ? VIEW_H : yOf(b.to);
+      const y0 = yOf(b.from), y1 = i === bands.length - 1 ? bottom + 4 : yOf(b.to);
       const top = new Path2D();
       for (let x = 0; x <= VIEW_W; x += 4) {
         const yy = y0 + (i ? Math.sin(x * 0.05 + i * 2) * 2.5 + Math.sin(x * 0.17 + i) * 1 : 0);
@@ -1433,14 +1593,45 @@ export class Scene {
     });
     // pebbles across the section
     for (let i = 0; i < 160; i++) {
-      const px = hash2(i, 1, 99) * VIEW_W, py = G + 4 + hash2(i, 2, 99) * (VIEW_H - G);
+      const px = hash2(i, 1, 99) * VIEW_W, py = G + 4 + hash2(i, 2, 99) * (bottom - G - 6);
       c.fillStyle = hash2(i, 3, 99) < 0.5 ? rgba(P.dark, 0.7) : P[hash2(i, 4, 99) < 0.5 ? 'a' : 'b'];
       c.fill(blobPath(px, py, 0.6 + hash2(i, 5, 99) * 1.8, 5, i, 0.3));
     }
+    // the core chamber: a dark mantle strip under the last band, glowing toward the core
+    const mantle = new Path2D();
+    for (let x = 0; x <= VIEW_W; x += 4) {
+      const yy = bottom + Math.sin(x * 0.06 + 1.3) * 2.2 + Math.sin(x * 0.19) * 0.9;
+      if (x === 0) mantle.moveTo(x, yy); else mantle.lineTo(x, yy);
+    }
+    const mArea = new Path2D(mantle); mArea.lineTo(VIEW_W, VIEW_H + 2); mArea.lineTo(0, VIEW_H + 2); mArea.closePath();
+    c.fillStyle = halftone(c, P.dark, 0.62, k, ANGLE.dark, 2.6); c.fill(mArea);
+    c.fillStyle = halftone(c, P.b, 0.5, k, ANGLE.b, 2.6); c.fill(mArea);
+    for (let i = 0; i < 4; i++) {
+      c.fillStyle = halftone(c, P.a, 0.18 + i * 0.12, k, ANGLE.a, 2.6);
+      c.save(); c.clip(mArea);
+      c.beginPath(); c.ellipse(BASE.coreX, BASE.coreY, BASE.coreR + 120 - i * 28, BASE.coreR + 60 - i * 14, 0, 0, TAU); c.fill();
+      c.restore();
+    }
+    // magma veins radiating from the core through the mantle
+    c.save(); c.clip(mArea);
+    c.strokeStyle = P.a; c.lineCap = 'round';
+    for (let i = 0; i < 9; i++) {
+      const a = Math.PI + (i + 0.5) / 9 * Math.PI;
+      let vx = BASE.coreX + Math.cos(a) * (BASE.coreR + 4), vy = BASE.coreY + Math.sin(a) * (BASE.coreR + 4);
+      c.lineWidth = 1.6; c.beginPath(); c.moveTo(vx, vy);
+      for (let j = 0; j < 6; j++) {
+        const aa = a + (hash2(i, j, 13) - 0.5) * 0.9;
+        vx += Math.cos(aa) * 14; vy += Math.sin(aa) * 9;
+        c.lineTo(vx, vy);
+      }
+      c.stroke();
+    }
+    c.restore();
     for (const [top, , y0] of tops) {
       c.strokeStyle = rgba(P.dark, y0 === G ? 1 : 0.8); c.lineWidth = y0 === G ? 1.4 : 1;
       c.stroke(top);
     }
+    c.strokeStyle = P.dark; c.lineWidth = 1.2; c.stroke(mantle);
     // side tunnels and the deepest shaft
     const sx = BASE.rigX;
     const bestRow = clamp((best || 0) / MPR, 0, depth);
@@ -1499,6 +1690,13 @@ export class Scene {
         c.fillStyle = P.paper; c.fillText(dl, VIEW_W - dw - 3, y0 + 0.5);
       }
     });
+    {
+      const dl = `CORE ${depth * MPR} m`;
+      const dw = c.measureText(dl).width + 8;
+      c.fillStyle = P.a; c.fillRect(VIEW_W - dw - 6, bottom - 5, dw, 10);
+      c.strokeStyle = P.dark; c.lineWidth = 1; c.strokeRect(VIEW_W - dw - 6, bottom - 5, dw, 10);
+      c.fillStyle = P.paper; c.fillText(dl, VIEW_W - dw - 2, bottom + 0.5);
+    }
     if (best > 0) {
       const label = `BEST ${Math.round(best)} m`;
       const w = c.measureText(label).width + 10;
@@ -1523,7 +1721,7 @@ export class Scene {
 }
 
 // Base layout constants (logical px)
-const BASE = { ground: 112, rigX: 250, coreX: 250, coreY: 286, coreR: 44 };
+const BASE = { ground: 112, rigX: 250, coreX: 250, coreY: 296, coreR: 54, mantle: 214 };
 
 // A blocky ridge silhouette filled with `fill` from `base` up.
 function ridge(c, base, top, amp, seed, fill, step = 16) {

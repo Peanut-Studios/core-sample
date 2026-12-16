@@ -35,6 +35,7 @@ export const PLANETS = [ {
   id: 'ferrum', name: 'Ferrum', blurb: '...',
   inks: { a: '#ff48b0', b: '#0078bf', paper: '#f4ead6', dark: '#1d1a24' },  // a = main ink, b = second ink
   depth: 120,               // rows of ground above the core chamber
+  drain: 1,                 // optional: multiplies fuelDrain and drillFuel during dives on this planet
   bands: [                  // 4 bands top to bottom; from/to are ground rows (0 = first ground row)
     { name: 'Rust Crust', from: 0, to: 30, dirt: 'dirt-ferrum-1', rock: 0.08, bedrock: 0, gas: 0.01, lava: 0, fuel: 0.006, crate: 0.004,
       ores: [ ['copper', 0.05], ['iron', 0.02] ], critters: [], fossils: ['...'] },
@@ -138,8 +139,8 @@ Dive = {
 lastHaul = { reason, ore: { [oreId]: { count, value } }, oreCredits, crateCredits, fossilCredits, bounty, total,
              lost: { [oreId]: count } (on wreck), depth, record: bool, artifacts: [], fossils: [], coreDamage, cracked: bool, time }
 ```
-Movement rules: the pod always occupies one cell. Held direction: if the target cell is empty, move there (takes `moveTime`); if solid and drillable, drill it (time = `hard / drillPower`), then move in. Up only into empty cells. Gravity: if the cell below is empty and no input moves sideways into rock, the pod falls one cell per `moveTime/2`. The pod cannot leave the grid. Bedrock needs `drillTier >= tile.tier`. Lava is never drillable.
-Fuel drains `fuelDrain` per second plus `drillFuel` per second while drilling. Fuel 0 ends the dive (`reason 'fuel'`). Hull 0 ends it (`'wreck'`, lose half the cargo, rounded up). Drilling the core deals damage `drillPower * dt * coreDmg` instead of breaking cells; at 0 HP the dive ends with `'core'` and the planet is cracked.
+Movement rules: the pod always occupies one cell. Held direction: if the target cell is empty, move there (takes `moveTime`); if solid and drillable, drill it (time = `hard / drillPower`), then move in. Up only into empty cells. Gravity: if the cell below is empty and no input moves sideways into rock, the pod falls one cell per `moveTime/2`. The pod cannot leave the grid. Bedrock needs `drillTier >= tile.tier`. Lava is never drillable. A bomb clears bedrock up to `drillTier + 1 + bombTier` (one tier past the drill).
+Fuel drains `fuelDrain` per second plus `drillFuel` per second while drilling, both times the planet's `drain` (copied into `dive.stats` at dive start). Fuel 0 ends the dive (`reason 'fuel'`). Hull 0 ends it (`'wreck'`, lose half the cargo, rounded up). Drilling the core deals damage `drillPower * dt * coreDmg` instead of breaking cells; at 0 HP the dive ends with `'core'` and the planet is cracked.
 
 ## Events (objects in `game.events`, all have `type`)
 ```

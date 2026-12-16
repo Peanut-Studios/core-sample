@@ -250,7 +250,7 @@ export class Bot {
       else if (!vis && (k === 'ore' || k === 'gas' || k === 'fuel' || k === 'crate' || k === 'fossil' || k === 'artifact')) c = 0.7 / power + moveT;
       else if (k === 'bedrock' || TILES[TILE_IDS[tid]].tier) {
         if (tier >= (TILES[TILE_IDS[tid]].tier || 2)) c = HARD[tid] / power + moveT;
-        else if (bombs > 0) c = 3 + moveT;
+        else if (bombs > 0 && tier + 1 + (st.bombTier || 0) >= (TILES[TILE_IDS[tid]].tier || 2)) c = 3 + moveT;
         else return Infinity;
       } else {
         c = HARD[tid] / power + moveT;

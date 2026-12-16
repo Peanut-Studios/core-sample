@@ -158,7 +158,10 @@ export class UI {
     const m = this.game.meta, max = d.coreMax || p.core.hp, hp = m.coreHp[m.planet] ?? max;
     const pct = clamp(hp / max, 0, 1);
     $('diveGoal').querySelector('.bar i').style.width = `${pct * 100}%`;
-    $('goalHp').textContent = `${Math.ceil(pct * 100)}%`;
+    const cracked = !!m.cracked[m.planet] || hp <= 0;
+    $('diveGoal').classList.toggle('cracked', cracked);
+    if (cracked) $('diveGoal').querySelector('.bar i').style.width = '100%';
+    $('goalHp').textContent = cracked ? 'CRACKED' : `${Math.ceil(pct * 100)}%`;
     $('goalName').textContent = `${p.name.toUpperCase()} CORE`;
     $('goalDepth').textContent = `${p.depth * MPR} m down`;
   }

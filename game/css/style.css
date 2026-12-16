@@ -652,3 +652,50 @@ body[data-phase="dive"] .stage-base { opacity: 0; transform: translateY(10px); }
   .pl-name { font-size: 24px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; } }
+
+/* ---------- art pass: tree legibility, tree connectors, goal contrast, toasts over modals ---------- */
+/* names wrap to two lines instead of being cut ("FUEL INJECT...") */
+.node .nm { white-space: normal; text-overflow: clip; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; min-height: 2.2em; font-size: 9px; overflow-wrap: anywhere; hyphens: auto; }
+.node { min-height: 82px; }
+.perk .nm { white-space: normal; text-overflow: clip; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 8.5px; line-height: 1.15; overflow-wrap: anywhere; }
+.perk { grid-template-columns: 22px minmax(0, 1fr); gap: 2px 5px; padding: 6px 5px; }
+.perk .ci { width: 22px; height: 22px; }
+/* locked parts stay readable: dashed card, dimmed but legible text, a hatched print */
+.node.locked { background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--dark) 6%, transparent) 5px 6px), var(--paper2); border-color: var(--dim); }
+.node.locked .nm { color: var(--dim); }
+.node.locked .top .ci { color: var(--dim); opacity: .6; }
+.node.locked .lv, .node.locked .cost, .node.locked .cost .ci { color: var(--dim); }
+.node.locked .pips i { border-color: var(--dim); opacity: .6; }
+/* the tree: a rail from each branch head down its column, solid where the part is unlocked */
+.tree-grid { row-gap: 14px; }
+.node.child::before { top: -16px; height: 14px; border-left: 2px dashed var(--dim); }
+.node.child.linked::before { border-left: 3px solid var(--dark); margin-left: -0.5px; }
+.node.root::before { content: ''; position: absolute; left: 50%; top: -16px; height: 14px; border-left: 3px solid var(--dark); z-index: -1; margin-left: -0.5px; }
+/* the core goal panel: text on a flat tint, dots only on the left edge */
+.dive-goal { background: linear-gradient(90deg, transparent 0 40px, var(--tint-a) 40px), var(--dots-a) 0 0 / 6px 6px, var(--tint-a); }
+.dive-goal .gl span { color: var(--dark); opacity: .75; }
+.dive-goal.cracked .bar i { background: var(--dark); }
+/* while a modal is open, toasts slide to the bottom so they never cover a title */
+.modal.on ~ .toasts { top: auto; bottom: 18px; }
+/* base tip: narrower, so it never covers the core or the band tags */
+.tipcard { max-width: 300px; }
+.core-hp.done .bar i { width: 100% !important; background: repeating-linear-gradient(135deg, var(--dark) 0 4px, color-mix(in srgb, var(--dark) 70%, var(--paper)) 4px 6px); }
+/* narrow screens: the canvas is small, so the HUD and the base tip print smaller and hug the corners */
+@media (max-width: 720px) {
+  .hud-depth { transform: scale(.66); transform-origin: 0 0; left: 6px; top: 6px; }
+  .hud-bars { transform: scale(.66); transform-origin: 0 100%; left: 6px; bottom: 6px; }
+  .hud-cargo { transform: scale(.66); transform-origin: 100% 100%; right: 6px; bottom: 6px; max-width: 80%; }
+  .hud-core { transform: translateX(-50%) scale(.7); transform-origin: 50% 0; top: 4px; }
+  .hud-gauge { top: 56px; bottom: 62px; left: 10px; width: 12px; }
+  .gauge-core { width: 18px; height: 18px; bottom: -21px; }
+  .stage-base { transform: scale(.72); transform-origin: 0 100%; left: 6px; bottom: 6px; }
+  body[data-phase="dive"] .stage-base { transform: scale(.72) translateY(10px); }
+  .tipcard { max-width: 330px; }
+  .banner .bn { font-size: 22px; padding: 6px 14px 7px; }
+}
+.tech-sec { background: linear-gradient(var(--tint-b), var(--tint-b)) 0 0 / 100% 36px no-repeat, var(--dots-b) 0 0 / 6px 6px, var(--tint-b); }
+.tech-sec .sec-h .hint { color: var(--dark); }
+/* the trophy / core burst: icon centred on the disc (an earlier rule stretched it off-centre) */
+.burst .ci { position: absolute; inset: 58px; width: auto; height: auto; display: block; color: var(--paper); filter: drop-shadow(2px 2px 0 var(--dark)); }
+.burst .ci svg, .burst .ci .ico { display: block; width: 100%; height: 100%; }
+.burst .disc { box-shadow: 0 0 0 3px var(--dark); }

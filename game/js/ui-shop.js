@@ -30,7 +30,7 @@ export class Shop {
         const nodes = UPGRADES.filter((u) => u.branch === b.id).sort((x, y) => x.pos[1] - y.pos[1]);
         for (const u of nodes) {
           const child = (u.requires || []).some((r) => UPGRADES.find((x) => x.id === r)?.branch === u.branch);
-          html += `<button class="node${child ? ' child' : ''}" data-buy="${u.id}" data-tip="@up:${u.id}" style="grid-column:${ci2 + 1};grid-row:${u.pos[1] + 2}">
+          html += `<button class="node${child ? ' child' : u.pos[1] === 0 ? ' root' : ''}" data-buy="${u.id}" data-tip="@up:${u.id}" style="grid-column:${ci2 + 1};grid-row:${u.pos[1] + 2}">
             <span class="top">${ci(u.icon)}<span class="lv"></span></span>
             <span class="nm">${esc(u.name)}</span>
             <span class="pips"></span>

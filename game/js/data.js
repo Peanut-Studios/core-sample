@@ -2,12 +2,15 @@
 // Every balance number lives in this file. Contract: docs/ARCHITECTURE.md.
 //
 // BALANCE MAP (targets the QA bot checks; tune here, nowhere else):
-//  - First dive: 60 s of fuel, 12 cargo, copper 5 / iron 8 => about 60 to 120 credits.
+//  - First dive: 60 s of fuel, 12 cargo, copper 5 / iron 8 => about 60 to 140 credits.
 //  - Early upgrades cost 20 to 40 and grow x1.45 to x1.55 per level: one or two buys per dive.
-//  - Ferrum core (350 HP) at drill power ~2-3 takes 2 to 4 dives once you can reach it: cracked in ~8-15 dives.
-//  - Each planet pays about x6 the last (ore values x1.6 per tier, 4 tiers per planet, PLANETS[].scale for crates,
-//    bounties and drones), while dirt gets ~x2.5 harder and cores ~x4 tougher. Gates: drill tier 2/3/4 bedrock shelves.
-//  - Whole game: ~60-90 dives for a human (Ferrum ~12, Glacies ~16, Verdance ~20, Pyre ~24).
+//  - Ferrum core (240 HP) at drill power ~2 takes a few dives once you can reach it: cracked in ~10-14 dives.
+//  - Each planet pays about x6-x8 the last, cores 3.3k / 23k / 60k HP. Gates: drill tier 2/3/4 bedrock shelves.
+//  - Dives stay 1 to 3 minutes: later planets burn fuel faster (PLANETS[].drain 1.45 / 1.7) so a maxed tank does
+//    not stretch Pyre dives to 4 minutes.
+//  - The big lines (Drill Bit, Harmonic Drill, Core Breaker, Ore Broker, Heat Shield) grow x1.75 to x2 per level,
+//    so their top levels cost Pyre money (0.5M to 1M): the shop maxes out around the final crack, not before.
+//  - Whole game (bot, 20 seeds): ~75-85 dives (Ferrum ~12, Glacies ~17, Verdance ~22, Pyre ~27).
 
 export const WORLD = {
   cols: 24,
@@ -41,7 +44,7 @@ export const BASE_STATS = {
   artifactSense: 0,  // radius in cells that reveals artifacts and fossils (0 = only by radar)
   bombs: 0,          // bombs per dive
   bombRadius: 1,     // 1 = 3x3, 2 = 5x5, 3 = 7x7. Bombs clear everything except lava and core blocks.
-  bombTier: 0,       // bombs clear bedrock up to drillTier + bombTier
+  bombTier: 0,       // bombs clear bedrock up to drillTier + 1 + bombTier (one tier past the drill)
   bombCore: 0.2,     // a bomb touching the core deals max(20, 5% of core HP) x coreDmg x bombCore (0.2 => ~1% per bomb)
   heatShield: 0,     // 0..0.9 fraction of heat (lava, acid) damage blocked
   gasFilter: 0,      // 0..0.9 fraction of gas and spore damage blocked
@@ -80,20 +83,20 @@ export const TILES = {
   'dirt-glacies-3': { kind: 'dirt', name: 'Blue Glacier', hard: 1.65, ink: 'b', shade: 0.25 },
   'dirt-glacies-4': { kind: 'dirt', name: 'Abyssal Ice', hard: 2.0, ink: 'b', shade: 0.42 },
   // Verdance dirt
-  'dirt-verdance-1': { kind: 'dirt', name: 'Leaf Mould', hard: 2.4, ink: 'a', shade: 0.18 },
-  'dirt-verdance-2': { kind: 'dirt', name: 'Root Mat', hard: 3.0, ink: 'a', shade: 0.34 },
-  'dirt-verdance-3': { kind: 'dirt', name: 'Mycelium Loam', hard: 3.6, ink: 'b', shade: 0.26 },
-  'dirt-verdance-4': { kind: 'dirt', name: 'Spore Peat', hard: 4.4, ink: 'b', shade: 0.42 },
+  'dirt-verdance-1': { kind: 'dirt', name: 'Leaf Mould', hard: 2.0, ink: 'a', shade: 0.18 },
+  'dirt-verdance-2': { kind: 'dirt', name: 'Root Mat', hard: 2.4, ink: 'a', shade: 0.34 },
+  'dirt-verdance-3': { kind: 'dirt', name: 'Mycelium Loam', hard: 2.9, ink: 'b', shade: 0.26 },
+  'dirt-verdance-4': { kind: 'dirt', name: 'Spore Peat', hard: 3.4, ink: 'b', shade: 0.42 },
   // Pyre dirt (hardest)
-  'dirt-pyre-1': { kind: 'dirt', name: 'Cinder Ash', hard: 5.0, ink: 'a', shade: 0.18 },
-  'dirt-pyre-2': { kind: 'dirt', name: 'Scoria', hard: 6.0, ink: 'a', shade: 0.34 },
-  'dirt-pyre-3': { kind: 'dirt', name: 'Basalt Flow', hard: 7.5, ink: 'b', shade: 0.28 },
-  'dirt-pyre-4': { kind: 'dirt', name: 'Mantle Glass', hard: 9.0, ink: 'b', shade: 0.45 },
+  'dirt-pyre-1': { kind: 'dirt', name: 'Cinder Ash', hard: 3.6, ink: 'a', shade: 0.18 },
+  'dirt-pyre-2': { kind: 'dirt', name: 'Scoria', hard: 4.2, ink: 'a', shade: 0.34 },
+  'dirt-pyre-3': { kind: 'dirt', name: 'Basalt Flow', hard: 5.0, ink: 'b', shade: 0.28 },
+  'dirt-pyre-4': { kind: 'dirt', name: 'Mantle Glass', hard: 6.0, ink: 'b', shade: 0.45 },
   // Hard rock: slow but always drillable (one per planet, about 2.5x that planet's dirt)
   rock: { kind: 'rock', name: 'Hard Rock', hard: 1.8, icon: 'rock' },
   'rock-glacies': { kind: 'rock', name: 'Pressure Ice', hard: 3.8, icon: 'rock' },
-  'rock-verdance': { kind: 'rock', name: 'Petrified Trunk', hard: 8.0, icon: 'rock' },
-  'rock-pyre': { kind: 'rock', name: 'Slag Boulder', hard: 17, icon: 'rock' },
+  'rock-verdance': { kind: 'rock', name: 'Petrified Trunk', hard: 6.5, icon: 'rock' },
+  'rock-pyre': { kind: 'rock', name: 'Slag Boulder', hard: 12, icon: 'rock' },
   // Bedrock tiers: the planet gates. Bombs still clear them, and shelves always leave gaps.
   bedrock: { kind: 'bedrock', name: 'Bedrock', hard: 3.0, tier: 2, icon: 'stone-block' },
   'bedrock-3': { kind: 'bedrock', name: 'Deep Bedrock', hard: 7.0, tier: 3, icon: 'stone-block' },
@@ -146,6 +149,8 @@ export const ORES = TILE_IDS.filter((id) => TILES[id].kind === 'ore').sort((a, b
 //  scale      income scale of the planet (about x4.5 per world): multiplies drone income [1]. Ores, crates,
 //             fossils and critter bounties carry their planet's scale in their own numbers (each world has its own).
 //             Drone scale grows slower than ore (x3 per world) because drone count and chips multiply it too.
+//  drain      multiplies fuel burn (base drain and drilling) during dives on this planet [1]: deeper worlds
+//             take longer to dig, so a harsher burn keeps each dive at 1 to 3 minutes.
 //  danger     multiplies gas, spore, lava and acid damage, and critter hp and dmg [1].
 //  intro      one line shown when you arrive.
 // Band fields beyond the contract:
@@ -196,7 +201,7 @@ export const PLANETS = [
         tiles: [['crate-glacies', 0.004], ['ice', 0.08]],
         ores: [['cobalt', 0.035], ['sapphire', 0.03]], critters: [['mite', 2], ['burrower', 2]], critterCount: 5, fossils: [] },
     ],
-    core: { hp: 4000, w: 8, h: 3, shards: 4 },
+    core: { hp: 3300, w: 8, h: 3, shards: 4 },
     artifacts: ['snow-lantern', 'hollow-bell', 'violet-compass', 'thaw-seed'],
     ambient: { root: 65.41, mode: 'lydian', wave: 'sine', drift: 0.05 }, // C2, glassy
   },
@@ -204,7 +209,7 @@ export const PLANETS = [
     id: 'verdance', name: 'Verdance', blurb: 'A fungal jungle world that breathes spores.',
     intro: 'Verdance. Everything down here is alive and most of it is hungry. The shelf at 90 m needs a Plasma Bit.',
     inks: { a: '#00a95c', b: '#ff6c2f', paper: '#f2eed8', dark: '#1a2420' }, // Green + Orange
-    depth: 180, scale: 9, danger: 3.2, gateTier: 3, needTier: 3,
+    depth: 180, scale: 9, danger: 3.2, drain: 1.45, gateTier: 3, needTier: 3,
     shelf: { at: 45, rows: 2, tile: 'bedrock-3', gaps: 1 },
     bands: [
       { name: 'Canopy Rot', from: 0, to: 45, dirt: 'dirt-verdance-1', rockTile: 'rock-verdance', bedrockTile: 'bedrock-3', rock: 0.06, bedrock: 0.012, gas: 0.008, lava: 0, fuel: 0.0045, crate: 0,
@@ -220,7 +225,7 @@ export const PLANETS = [
         tiles: [['spore', 0.025], ['acid', 0.014], ['crate-verdance', 0.004]],
         ores: [['emerald', 0.035], ['gold', 0.03]], critters: [['crawler', 4], ['burrower', 3]], critterCount: 6, fossils: [] },
     ],
-    core: { hp: 45000, w: 8, h: 4, shards: 5 },
+    core: { hp: 23000, w: 8, h: 4, shards: 5 },
     artifacts: ['spore-chalice', 'green-tablet', 'drone-queen', 'bark-mask'],
     ambient: { root: 49, mode: 'dorian', wave: 'triangle', drift: 0.12 }, // G1, humid and wobbly
   },
@@ -228,7 +233,7 @@ export const PLANETS = [
     id: 'pyre', name: 'Pyre', blurb: 'A molten world where the rock still glows.',
     intro: 'Pyre. The last core. Lava on every side and eels that swim in it. The shelf at 104 m needs a Core Bit.',
     inks: { a: '#f15060', b: '#ffe800', paper: '#f7e8d2', dark: '#2a1618' }, // Bright Red + Yellow
-    depth: 210, scale: 30, danger: 5, gateTier: 4, needTier: 4,
+    depth: 210, scale: 30, danger: 5, drain: 1.7, gateTier: 4, needTier: 4,
     shelf: { at: 52, rows: 2, tile: 'bedrock-4', gaps: 1 },
     bands: [
       { name: 'Ash Fields', from: 0, to: 52, dirt: 'dirt-pyre-1', rockTile: 'rock-pyre', bedrockTile: 'bedrock-4', rock: 0.06, bedrock: 0.012, gas: 0.012, lava: 0.012, fuel: 0.0045, crate: 0,
@@ -244,7 +249,7 @@ export const PLANETS = [
         tiles: [['crate-pyre', 0.004]],
         ores: [['magmapearl', 0.035], ['voidopal', 0.03]], critters: [['fireworm', 1]], critterCount: 6, fossils: [] },
     ],
-    core: { hp: 200000, w: 10, h: 4, shards: 6 },
+    core: { hp: 60000, w: 10, h: 4, shards: 6 },
     artifacts: ['ember-crown', 'slag-saint', 'sun-engine', 'last-map'],
     ambient: { root: 41.2, mode: 'phrygian', wave: 'sawtooth', drift: 0.18 }, // E1, low rumble
   },
@@ -273,25 +278,25 @@ const U = (id, branch, pos, name, icon, desc, stat, per, mode, max, base, growth
 
 export const UPGRADES = [
   // DRILL (col 0): speed, then the tier gates, then core damage and the late speed line.
-  U('drill-power', 'drill', [0, 0], 'Drill Bit', 'drill', 'Drill 25% faster per level.', 'drillPower', 0.25, 'mul', 20, 25, 1.68),
+  U('drill-power', 'drill', [0, 0], 'Drill Bit', 'drill', 'Drill 25% faster per level.', 'drillPower', 0.25, 'mul', 20, 25, 1.75),
   U('diamond-bit', 'drill', [0, 1], 'Diamond Bit', 'diamond-hard', 'Drill tier 2: cuts Bedrock. Needed to pass the Glacies shelf.', 'drillTier', 1, 'add', 1, 900, 1, ['drill-power'], { unlockPlanet: 1 }),
-  U('core-breaker', 'drill', [0, 2], 'Core Breaker', 'hammer-drop', '+25% damage to planet cores per level.', 'coreDmg', 0.25, 'add', 10, 120, 1.75, ['diamond-bit']),
+  U('core-breaker', 'drill', [0, 2], 'Core Breaker', 'hammer-drop', '+25% damage to planet cores per level.', 'coreDmg', 0.25, 'add', 14, 120, 1.9, ['diamond-bit']),
   U('plasma-bit', 'drill', [0, 3], 'Plasma Bit', 'laser-blast', 'Drill tier 3: cuts Deep Bedrock. Needed to pass the Verdance shelf.', 'drillTier', 1, 'add', 1, 15000, 1, ['diamond-bit'], { unlockPlanet: 2 }),
-  U('harmonic-drill', 'drill', [0, 4], 'Harmonic Drill', 'cogsplosion', 'Another x15% drill speed per level, stacks with Drill Bit.', 'drillPower', 0.15, 'mul', 8, 5000, 1.8, ['plasma-bit']),
+  U('harmonic-drill', 'drill', [0, 4], 'Harmonic Drill', 'cogsplosion', 'Another x15% drill speed per level, stacks with Drill Bit.', 'drillPower', 0.15, 'mul', 8, 5000, 2.0, ['plasma-bit']),
   U('core-bit', 'drill', [0, 5], 'Core Bit', 'needle-drill', 'Drill tier 4: cuts Mantle Bedrock. Needed to pass the Pyre shelf.', 'drillTier', 1, 'add', 1, 150000, 1, ['plasma-bit'], { unlockPlanet: 3 }),
   // FUEL (col 1)
-  U('fuel-tank', 'fuel', [1, 0], 'Fuel Tank', 'fuel-tank', '+5 s of fuel per level.', 'fuelMax', 5, 'add', 14, 20, 1.62),
+  U('fuel-tank', 'fuel', [1, 0], 'Fuel Tank', 'fuel-tank', '+5 s of fuel per level.', 'fuelMax', 5, 'add', 14, 20, 1.7),
   U('fuel-injector', 'fuel', [1, 1], 'Fuel Injector', 'gas-pump', 'Drilling burns 8% less extra fuel per level.', 'drillFuel', -0.08, 'mul', 8, 60, 1.75, ['fuel-tank']),
   U('cell-adapter', 'fuel', [1, 2], 'Cell Adapter', 'battery-pack', 'Fuel cells give +15% fuel per level.', 'fuelCellBonus', 0.15, 'add', 6, 80, 1.7, ['fuel-tank']),
   U('idle-governor', 'fuel', [1, 3], 'Idle Governor', 'cog', 'Base fuel drain -3% per level.', 'fuelDrain', -0.03, 'mul', 5, 200, 1.8, ['fuel-injector']),
   U('reserve-tank', 'fuel', [1, 4], 'Reserve Tank', 'jerrycan', 'Once per dive, refill +8 s when fuel runs dry.', 'reserveFuel', 8, 'add', 3, 400, 2.2, ['idle-governor']),
   // HULL (col 2)
-  U('hull-plating', 'hull', [2, 0], 'Hull Plating', 'layered-armor', '+25 hull per level.', 'hullMax', 25, 'add', 15, 30, 1.6),
+  U('hull-plating', 'hull', [2, 0], 'Hull Plating', 'layered-armor', '+25 hull per level.', 'hullMax', 25, 'add', 15, 30, 1.7),
   U('gas-filter', 'hull', [2, 1], 'Gas Filter', 'gas-mask', 'Blocks 10% of gas and spore damage per level.', 'gasFilter', 0.1, 'add', 8, 50, 1.55, ['hull-plating']),
   U('critter-armor', 'hull', [2, 2], 'Spiked Skirt', 'spiked-armor', 'Blocks 10% of critter damage per level.', 'armor', 0.1, 'add', 8, 300, 1.6, ['gas-filter']),
-  U('heat-shield', 'hull', [2, 3], 'Heat Shield', 'fire-shield', 'Blocks 10% of lava and acid heat per level.', 'heatShield', 0.1, 'add', 9, 1500, 1.6, ['critter-armor']),
+  U('heat-shield', 'hull', [2, 3], 'Heat Shield', 'fire-shield', 'Blocks 10% of lava and acid heat per level.', 'heatShield', 0.1, 'add', 9, 1500, 1.8, ['critter-armor']),
   // CARGO (col 3)
-  U('cargo-bay', 'cargo', [3, 0], 'Cargo Bay', 'cargo-crate', '+4 ore slots per level.', 'cargoMax', 4, 'add', 16, 20, 1.62),
+  U('cargo-bay', 'cargo', [3, 0], 'Cargo Bay', 'cargo-crate', '+4 ore slots per level.', 'cargoMax', 4, 'add', 16, 20, 1.72),
   U('compactor', 'cargo', [3, 1], 'Ore Compactor', 'anvil-impact', '+8% ore slots per level (after Cargo Bay).', 'cargoMax', 0.08, 'mul', 6, 250, 1.8, ['cargo-bay']),
   U('wreck-insurance', 'cargo', [3, 2], 'Wreck Insurance', 'receive-money', 'Keep +10% more cargo when wrecked (from 50%).', 'wreckKeep', 0.1, 'add', 4, 150, 1.9, ['cargo-bay']),
   // SENSORS (col 4)
@@ -304,11 +309,11 @@ export const UPGRADES = [
   U('thrusters', 'utility', [5, 2], 'Thrusters', 'rocket-thruster', 'Move through open tunnels 6% faster per level.', 'moveTime', -0.06, 'mul', 8, 90, 1.75, ['bombs']),
   U('auto-repair', 'utility', [5, 3], 'Repair Arm', 'spanner', 'Repair 0.5 hull per second per level while diving.', 'hullRegen', 0.5, 'add', 6, 500, 1.8, ['thrusters']),
   // DRONES (col 6): idle income from best depth.
-  U('drone-bay', 'drones', [6, 0], 'Drone Bay', 'delivery-drone', '+1 mining drone (max 8). Earns from your best depth, even offline.', 'drones', 1, 'add', 8, 150, 2.0),
-  U('drone-chip', 'drones', [6, 1], 'Drone Chip', 'processor', 'Drones earn +20% per level.', 'droneRate', 0.2, 'mul', 8, 300, 1.9, ['drone-bay']),
+  U('drone-bay', 'drones', [6, 0], 'Drone Bay', 'delivery-drone', '+1 mining drone (max 8). Earns from your best depth, even offline.', 'drones', 1, 'add', 8, 150, 2.2),
+  U('drone-chip', 'drones', [6, 1], 'Drone Chip', 'processor', 'Drones earn +20% per level.', 'droneRate', 0.2, 'mul', 8, 300, 2.1, ['drone-bay']),
   U('drone-uplink', 'drones', [6, 2], 'Uplink Mast', 'aerial-signal', 'Offline drone income cap +1 hour per level (from 2).', 'idleCap', 1, 'add', 4, 600, 2, ['drone-chip']),
   // MARKET (col 7)
-  U('market-value', 'market', [7, 0], 'Ore Broker', 'trade', 'Ore sells for +10% per level.', 'oreMult', 0.1, 'add', 15, 50, 1.7),
+  U('market-value', 'market', [7, 0], 'Ore Broker', 'trade', 'Ore sells for +10% per level.', 'oreMult', 0.1, 'add', 15, 50, 1.85),
   U('crate-bonus', 'market', [7, 1], 'Salvage Rights', 'open-treasure-chest', 'Supply crates pay +25% per level.', 'crateBonus', 0.25, 'add', 8, 70, 1.7, ['market-value']),
   U('bounty', 'market', [7, 2], 'Pest Bounty', 'wanted-reward', 'Critter bounties +50% per level.', 'bounty', 0.5, 'add', 6, 400, 1.7, ['crate-bonus']),
   U('appraiser', 'market', [7, 3], 'Appraiser', 'magnifying-glass', 'Fossils pay +25% per level.', 'fossilBonus', 0.25, 'add', 6, 300, 1.8, ['crate-bonus']),

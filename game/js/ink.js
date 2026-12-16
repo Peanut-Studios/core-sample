@@ -124,6 +124,31 @@ export function coverageNoise(w, h, cells = 18, seed = 3, strength = 0.35) {
   return c;
 }
 
+// Coverage noise for one horizontal strip of a tall sheet: rows are hashed by their global
+// index so strips rendered separately (cached ground chunks) join without a seam.
+// w/h in device px; rows = noise rows inside the strip; row0 = global index of the first.
+export function coverageNoiseRows(w, h, cells, rows, row0, seed = 3, strength = 0.35) {
+  const small = mk(cells, rows + 1);
+  const g = small.getContext('2d');
+  const img = g.createImageData(cells, rows + 1);
+  for (let j = 0; j <= rows; j++) {
+    for (let i = 0; i < cells; i++) {
+      const n = hash2(i, row0 + j, seed * 31 + 11);
+      const v = Math.max(0, n - 0.35) / 0.65;
+      img.data[(j * cells + i) * 4 + 3] = Math.round(v * v * 255 * strength);
+    }
+  }
+  g.putImageData(img, 0, 0);
+  const c = mk(w, h);
+  const cg = c.getContext('2d');
+  cg.imageSmoothingEnabled = true;
+  cg.imageSmoothingQuality = 'high';
+  const ch = h / rows, cw = w / (cells - 1);
+  // pixel centres land on row boundaries: the strip's first and last rows match its neighbours
+  cg.drawImage(small, -cw / 2, -ch / 2, w + cw, h + ch);
+  return c;
+}
+
 // ---------- halftone screens ----------
 // A pattern of ink dots: density 0..1 = share of the area inked. spacing in logical px.
 // The pattern is anchored to the user-space origin at fill time (draw in world coords for seamless fills).

@@ -462,6 +462,9 @@ export class Game {
     const m = this.meta;
     const p = m.planet;
     const s = this.stats();
+    // Harsher worlds burn fuel faster: PLANETS[].drain scales base and drilling fuel burn for the dive.
+    const drain = PLANETS[p].drain ?? 1;
+    s.fuelDrain *= drain; s.drillFuel *= drain;
     const seed = hashSeed(this.seed, m.totalDives + 1);
     const w = buildWorld(p, seed, { coreHp: m.coreHp[p], coreMax: m.coreMax[p], skipArtifacts: m.artifacts, skipFossils: m.fossils });
     const y0 = S_ROWS() - 1;
@@ -951,7 +954,7 @@ export class Game {
   }
 
   // A bomb clears the (2r+1)^2 square around the pod: every tile except lava, bedrock above
-  // drillTier + bombTier, the core (which takes max(20, 5%) x coreDmg x bombCore instead) and the floor. Gas is vented safely; ores, pickups and relics are collected.
+  // drillTier + 1 + bombTier (a bomb always reaches one tier past the drill), the core (which takes max(20, 5%) x coreDmg x bombCore instead) and the floor. Gas is vented safely; ores, pickups and relics are collected.
   bomb() {
     this._act();
     if (this.phase !== 'dive' || !this.dive || this.dive.over) return false;
@@ -971,7 +974,7 @@ export class Game {
       const k = KIND[d.grid[i]];
       if (k === 'empty' || k === 'lava') continue;
       if (k === 'core') { coreTouched = true; continue; }
-      if (k === 'bedrock' && (s.drillTier + (s.bombTier || 0)) < (tileOf(d.grid[i]).tier ?? 2)) continue;
+      if (k === 'bedrock' && (s.drillTier + 1 + (s.bombTier || 0)) < (tileOf(d.grid[i]).tier ?? 2)) continue;
       if (k === 'gas') { const tid = TILE_IDS[d.grid[i]]; d.grid[i] = EMPTY; d.hp[i] = 1; d.cells += 1; this.emit('dug', { x, y, tile: tid }); continue; }
       this.digCell(x, y, false);
       if (d.over) return true;
