@@ -3,37 +3,103 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Slime Smack</title>
-<link rel="icon" href="assets/sprites/slime.png">
+<title>Core Sample</title>
+<meta name="description" content="Drill a hostile planet down to its core, one short dive at a time. A risograph dig incremental.">
+<meta name="theme-color" content="#f4ead6">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23f4ead6'/%3E%3Ccircle cx='8' cy='9' r='5' fill='%23ff48b0'/%3E%3Ccircle cx='9' cy='8' r='3' fill='%230078bf' fill-opacity='.8'/%3E%3Crect x='7' y='1' width='2' height='6' fill='%231d1a24'/%3E%3C/svg%3E">
+<link rel="preload" href="assets/fonts/ArchivoBlack-Regular.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="assets/fonts/SpaceMono-Regular.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="stylesheet" href="css/style.css">
 </head>
-<body>
-<!-- SAMPLE GAME "Slime Smack". Keep the frame (top bar, stage, side panel, modal, tip, toasts); replace the rest. -->
+<body data-phase="title">
+<div class="grain" aria-hidden="true"></div>
 <div id="app">
   <header class="topbar">
-    <div class="brand"><img src="assets/sprites/slime.png" alt="" class="px brand-ico"><span>SLIME<br>SMACK</span></div>
+    <div class="brand" data-tip="&lt;h4&gt;Core Sample&lt;/h4&gt;Drill to the core. Sell the haul. Go deeper.">
+      <span class="brand-ico" id="brandIco"></span>
+      <span class="brand-name riso" data-text="CORE SAMPLE">CORE SAMPLE</span>
+    </div>
     <div class="chips">
-      <div class="chip gold" data-tip="Slimes smacked."><img src="assets/sprites/coin.png" class="px" alt=""><b id="score">0</b></div>
-      <div class="chip hearts" data-tip="A wrong lane or an escape costs a heart."><span id="hearts"></span></div>
-      <div class="chip"><span class="lbl">BEST</span><b id="best">0</b></div>
+      <div class="chip credits" id="chipCredits" data-tip="&lt;h4&gt;Credits&lt;/h4&gt;Earned by selling ore. Spend them on the rig."><span class="ci" data-icon="coins"></span><b id="credits">0</b></div>
+      <div class="chip shards" id="chipShards" data-tip="&lt;h4&gt;Core Shards&lt;/h4&gt;Paid for every cracked core. Spend them on Core Tech."><span class="ci" data-icon="crystal-growth"></span><b id="shards">0</b></div>
+      <div class="chip planet" id="chipPlanet" data-tip="&lt;h4&gt;Current world&lt;/h4&gt;Crack its core to launch to the next one."><span class="ci" data-icon="ringed-planet"></span><b id="planetName">Ferrum</b><i id="planetNo">1/4</i></div>
+      <div class="chip best" data-tip="&lt;h4&gt;Best depth&lt;/h4&gt;The deepest you have drilled on this world. Drones earn from it."><span class="lbl">BEST</span><b id="bestDepth">0 m</b></div>
+      <div class="chip drones" id="chipDrones" data-tip="&lt;h4&gt;Drone income&lt;/h4&gt;Credits per second from your drones, also while you are away."><span class="ci" data-icon="delivery-drone"></span><b id="droneRate">0/s</b></div>
+    </div>
+    <div class="top-actions">
+      <button class="icon-btn" data-act="codex" data-tip="&lt;h4&gt;Codex&lt;/h4&gt;Artifacts and fossils you have found." aria-label="Codex"><span class="ci" data-icon="open-book"></span><i class="badge" id="codexBadge"></i></button>
+      <button class="icon-btn" data-act="mute" id="muteBtn" data-tip="Sound on / off (M)" aria-label="Sound"><span class="ci" data-icon="speaker"></span></button>
+      <button class="icon-btn" data-act="settings" data-tip="Settings" aria-label="Settings"><span class="ci" data-icon="cog"></span></button>
     </div>
   </header>
+
   <main class="layout">
     <section class="col-left">
       <div class="panel stage-panel">
         <div class="stage-wrap" id="stageWrap">
-          <canvas id="scene" width="320" height="180"></canvas>
-          <div class="banner" id="banner"></div>
+          <canvas id="scene"></canvas>
           <div class="floaters" id="floaters"></div>
+          <div class="hud" id="hud">
+            <div class="hud-depth">
+              <div class="depth-num"><b id="hudDepth">0</b><span>m</span></div>
+              <div class="depth-sub" id="hudDepthSub">BEST 0 m</div>
+            </div>
+            <div class="hud-gauge" id="hudGauge" data-tip="&lt;h4&gt;Depth to core&lt;/h4&gt;The bands of this world. The pin is you, the tick is your best.">
+              <div class="gauge-bands" id="gaugeBands"></div>
+              <div class="gauge-best" id="gaugeBest"></div>
+              <div class="gauge-pod" id="gaugePod"></div>
+              <div class="gauge-core" data-icon="planet-core"></div>
+            </div>
+            <div class="hud-bars">
+              <div class="meter fuel" id="meterFuel"><span class="ci" data-icon="fuel-tank"></span><div class="bar"><i></i></div><b>60</b></div>
+              <div class="meter hull" id="meterHull"><span class="ci" data-icon="shield"></span><div class="bar"><i></i></div><b>60</b></div>
+            </div>
+            <div class="hud-cargo" id="hudCargo">
+              <div class="cargo-top"><span class="ci" data-icon="cargo-crate"></span><b id="cargoCount">0/12</b></div>
+              <div class="cargo-slots" id="cargoSlots"></div>
+            </div>
+            <div class="hud-core" id="hudCore"><span class="ci" data-icon="planet-core"></span><div class="bar"><i></i></div><b>CORE</b></div>
+          </div>
+          <div class="banner" id="banner"></div>
+          <div class="stage-base" id="stageBase"></div>
         </div>
       </div>
-      <div class="panel"><div class="lanes" id="lanes"></div></div>
+      <div class="panel planet-panel" id="planetPanel"></div>
     </section>
+
     <section class="col-right">
-      <div class="panel side">
-        <div class="panel-h"><span>HOW TO PLAY</span></div>
-        <p>A slime pops out of a hole. <em>Smack its lane</em> before it escapes.</p>
-        <p>Keys <em>1-5</em> or click. Wrong lane or an escape costs a heart. It gets faster.</p>
+      <div class="panel side" id="side">
+        <div class="side-base" id="sideBase">
+          <div class="tabs" id="tabs">
+            <button class="tab on" data-tab="rig"><span class="ci" data-icon="spanner"></span>THE RIG</button>
+            <button class="tab" data-tab="tech" id="tabTech"><span class="ci" data-icon="crystal-growth"></span>CORE TECH<i id="techCount"></i></button>
+          </div>
+          <div class="tree-wrap" id="treeWrap"><div class="tree" id="tree"></div></div>
+          <div class="tech-wrap" id="techWrap" hidden><div class="tech" id="tech"></div></div>
+          <div class="go">
+            <button class="btn ink-b launch" data-act="launch" id="launchBtn" hidden><span class="ci" data-icon="rocket"></span><span id="launchLbl">LAUNCH</span></button>
+            <button class="btn big dive" data-act="dive" id="diveBtn"><span class="ci" data-icon="drill"></span><span>DIVE<small id="diveSub">Dive #1</small></span></button>
+          </div>
+        </div>
+        <div class="side-dive" id="sideDive" hidden>
+          <div class="panel-h"><span class="riso" data-text="CONTROLS">CONTROLS</span><span class="hint">hold to drill</span></div>
+          <div class="pad-row">
+            <div class="dpad" id="dpad">
+              <button class="pad up" data-dir="up" aria-label="Up"><svg viewBox="0 0 24 24"><path d="M12 5l8 11H4z"/></svg><kbd>W</kbd></button>
+              <button class="pad left" data-dir="left" aria-label="Left"><svg viewBox="0 0 24 24"><path d="M5 12l11-8v16z"/></svg><kbd>A</kbd></button>
+              <span class="pad-core" data-icon="drill"></span>
+              <button class="pad right" data-dir="right" aria-label="Right"><svg viewBox="0 0 24 24"><path d="M19 12L8 20V4z"/></svg><kbd>D</kbd></button>
+              <button class="pad down" data-dir="down" aria-label="Down"><svg viewBox="0 0 24 24"><path d="M12 19L4 8h16z"/></svg><kbd>S</kbd></button>
+            </div>
+            <div class="pad-actions">
+              <button class="btn ink-a bomb" data-act="bomb" id="bombBtn" data-tip="&lt;h4&gt;Bomb&lt;/h4&gt;Clears a 3x3 area around the pod. (Space)"><span class="ci" data-icon="unlit-bomb"></span><span>BOMB</span><i class="count" id="bombCount">0</i></button>
+              <button class="btn surface" data-act="surface" data-tip="&lt;h4&gt;Surface&lt;/h4&gt;Winch up now and keep the whole haul. (E)"><span class="ci" data-icon="return-arrow"></span><span>SURFACE</span><kbd>E</kbd></button>
+            </div>
+          </div>
+          <div class="panel-h"><span class="riso" data-text="THIS DIVE">THIS DIVE</span><span class="hint" id="diveTime">0:00</span></div>
+          <div class="haul-live" id="haulLive"></div>
+          <div class="dive-stats" id="diveStats"></div>
+        </div>
       </div>
     </section>
   </main>

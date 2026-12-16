@@ -1,175 +1,1620 @@
-// The play area: a 320x180 pixel-art canvas, scaled up by whole numbers.
-// It only draws. The game hands it its state and events.
-// Reusable parts: loadSprites (with white hit-flash copies), particles, shake,
-// DOM floaters (crisp numbers over the canvas), a painted backdrop.
-import { RULES, THEME, FACING, mustFlip } from './data.js';
-import { makeRng } from './rng.js';
+// The play area: a risograph-print renderer for Core Sample. It only draws; the game
+// hands it its state (setGame) and its events (handle).
+//
+// Scene API (the page codes against this):
+//   export const VIEW_W = 480, VIEW_H = 270;            // logical size of the play area
+//   const scene = new Scene(canvas, floatersEl);         // floatersEl: a div laid exactly over the canvas
+//                                                        // (position:absolute; inset:0; pointer-events:none; overflow:hidden)
+//   scene.resize(cssW, cssH, dpr)  // call on load and window resize with the canvas's CSS size (16:9);
+//                                  // sets the backing store to cssW*dpr (capped) and draws crisp vectors
+//   scene.setGame(game)            // keeps a reference; reads game.phase / game.dive / game.meta each draw
+//   scene.handle(events)           // feed game.events after every step (particles, shake, flashes, floaters)
+//   scene.update(dt); scene.draw() // once per animation frame
+//   scene.cssScale                 // CSS px per logical px (for anything the page positions over the canvas)
+//
+// Look: cream paper, the planet's two inks (PLANETS[i].inks a/b) + dark, halftone screens,
+// multiply overprint, one ink slightly off register, paper grain. Ground is rendered in cached
+// 8-row chunks (re-rendered only when cells change); live things are drawn on top each frame.
+import * as DATA from './data.js';
+import {
+  palette, halftone, hatch, ANGLE, iconPath, withIcon, drawIconPrint, drawIcon, printText, blobPath,
+  hash2, grainTile, speckTile, coverageNoise, makeCanvas, rgba, mixHex, loadFonts, FONT_HEAD, FONT_MONO, hasIcon,
+} from './ink.js';
 
-export const W = 320;
-export const H = 180;
+export const VIEW_W = 480;
+export const VIEW_H = 270;
 
-export async function loadSprites(ids, base = 'assets/sprites/') {
-  const out = {};
-  await Promise.all(ids.map((id) => new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => {
-      const white = document.createElement('canvas');
-      white.width = img.width; white.height = img.height;
-      const c = white.getContext('2d');
-      c.drawImage(img, 0, 0);
-      c.globalCompositeOperation = 'source-in';
-      c.fillStyle = '#ffffff';
-      c.fillRect(0, 0, img.width, img.height);
-      out[id] = { img, white };
-      resolve();
-    };
-    img.onerror = () => reject(new Error(`missing sprite ${id}`));
-    img.src = `${base}${id}.png`;
-  })));
-  return out;
-}
-
-// Draws a sprite, mirrored when it has to look the other way.
-// want: 'left' | 'right' | '' (as the PNG is). Use for every character so it faces its target.
-export function drawSprite(c, img, id, x, y, size, want = '') {
-  if (want && mustFlip(FACING[id], want)) {
-    c.save();
-    c.translate(x + size, y);
-    c.scale(-1, 1);
-    c.drawImage(img, 0, 0, size, size);
-    c.restore();
-  } else {
-    c.drawImage(img, x, y, size, size);
-  }
-}
-
-export const laneX = (i) => Math.round(W / 2 + (i - (RULES.lanes - 1) / 2) * 56);
-const HOLE_Y = 140;
+const { WORLD, TILES, TILE_IDS, PLANETS } = DATA;
+const C = WORLD.cell || 20;
+const SURF = WORLD.surfaceRows ?? 3;
+const MPR = WORLD.metresPerRow || 2;
+const CH = 8; // rows per cached chunk
+const MIS = [0.75, 0.55]; // misregistration of ink b, logical px
+const HIDDEN = new Set(['ore', 'gas', 'lava', 'fuel', 'crate', 'fossil', 'artifact']);
+const TAU = Math.PI * 2;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const tileId = (v) => (typeof v === 'number' ? TILE_IDS[v] : v);
+const tileOf = (v) => TILES[tileId(v)] || null;
+// Default icons (named here so the importer picks them up).
+const ICON = {
+  pod: 'drill', drone: 'delivery-drone', dome: 'base-dome', rig: 'oil-rig', dish: 'radar-dish', tank: 'fuel-tank',
+  core: 'planet-core', worm: 'earth-worm', gas: 'poison-gas', lava: 'lava', ore: 'ore', rock: 'rock', spark: 'sparkles',
+};
 
 export class Scene {
-  constructor(canvas, sprites, floatersEl) {
+  constructor(canvas, floatersEl) {
+    this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
-    this.ctx.imageSmoothingEnabled = false;
-    this.sp = sprites;
-    this.floatersEl = floatersEl;
-    this.scale = 2;
+    this.floatersEl = floatersEl || null;
+    this.k = Math.max(1, canvas.width / VIEW_W);
+    this.cssScale = 1;
+    this.game = null;
     this.t = 0;
     this.particles = [];
+    this.pickups = [];
+    this.floaters = [];
     this.shake = 0;
-    this.pop = 0; // 0..1 how far the slime is out of its hole
-    this.flash = 0;
-    this.lane = -1;
-    this.backdrop = this.paintBackdrop();
+    this.hurt = 0;
+    this.white = 0;
+    this.camY = 0;
+    this.camInit = false;
+    this.chunks = new Map();
+    this.diveRef = null;
+    this.trail = [];
+    this.startX = 11;
+    this.core = null;
+    this.vib = 0;
+    this.lastDrill = 0;
+    this.heatCool = 0;
+    this.coreCool = 0;
+    this.palKey = -1;
+    this.pal = palette();
+    this.caches = {};
+    this.textures();
+    loadFonts().then(() => { this.caches = {}; this.chunks.clear(); });
   }
 
+  // ---------- setup ----------
+  resize(cssW, cssH, dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1) {
+    let k = (cssW * dpr) / VIEW_W;
+    k = clamp(k, 1, 4);
+    this.canvas.width = Math.round(VIEW_W * k);
+    this.canvas.height = Math.round(VIEW_H * k);
+    this.cssScale = cssW / VIEW_W;
+    if (Math.abs(k - this.k) > 1e-3) { this.k = k; this.chunks.clear(); this.caches = {}; this.layers = null; this.textures(); }
+  }
+
+  textures() {
+    this.grain = this.ctx.createPattern(grainTile(256, 5), 'repeat');
+    this.speck = this.ctx.createPattern(speckTile(256, 9), 'repeat');
+  }
+
+  setGame(game) { this.game = game; }
+
+  planet() {
+    const i = this.game?.dive?.planet ?? this.game?.meta?.planet ?? 0;
+    return PLANETS[clamp(i, 0, PLANETS.length - 1)] || PLANETS[0];
+  }
+
+  palette() {
+    const i = this.game?.dive?.planet ?? this.game?.meta?.planet ?? 0;
+    if (i !== this.palKey) {
+      this.palKey = i;
+      this.pal = palette(this.planet().inks);
+      this.chunks.clear();
+      this.caches = {};
+    }
+    return this.pal;
+  }
+
+  // ---------- events ----------
   handle(events) {
+    if (!events || !events.length) return;
+    const P = this.palette();
+    const cx = (x) => x * C + C / 2;
     for (const e of events) {
-      const x = laneX(e.lane ?? 2);
-      if (e.type === 'spawn') { this.lane = e.lane; this.pop = 0; }
-      else if (e.type === 'hit') {
-        this.flash = 1;
-        this.float(x, HOLE_Y - 30, '+1', 'crit');
-        for (let i = 0; i < 18; i++) this.spark(x, HOLE_Y - 12, i % 2 ? '#7aea5a' : '#ffffff', 1.3);
-        this.shake = 2;
-        this.lane = -1;
-      } else if (e.type === 'miss') {
-        this.float(x, HOLE_Y - 20, 'MISS', 'hurt');
-        this.shake = 4;
-      } else if (e.type === 'escape') {
-        this.float(x, HOLE_Y - 30, 'ESCAPED', 'hurt');
-        this.lane = -1;
-      } else if (e.type === 'over') {
-        this.shake = 6;
+      switch (e.type) {
+        case 'dive-start': this.newDive(); break;
+        case 'drill': {
+          this.vib = 0.12;
+          if (this.t - this.lastDrill > 0.05) {
+            this.lastDrill = this.t;
+            const pod = this.game?.dive?.pod;
+            const ink = this.inkAt(e.x, e.y);
+            const ex = pod ? (cx(e.x) + cx(pod.x)) / 2 : cx(e.x);
+            const ey = pod ? (cx(e.y) + cx(pod.y)) / 2 : cx(e.y);
+            this.chip(ex, ey, Math.random() < 0.7 ? P[ink] : P.dark, 1.2, 0.6);
+            if (Math.random() < 0.4) this.puff(ex, ey, 3, P[ink], 0.25);
+          }
+          break;
+        }
+        case 'dug': {
+          const t = tileOf(e.tile);
+          const ink = this.inkAt(e.x, e.y);
+          const n = t?.kind === 'rock' || t?.kind === 'bedrock' ? 14 : 9;
+          for (let i = 0; i < n; i++) this.chip(cx(e.x), cx(e.y), i % 3 === 0 ? P.dark : i % 2 ? P[ink] : P.ab, 2.2, 1);
+          this.puff(cx(e.x), cx(e.y), 7, P[ink], 0.3);
+          if (t?.kind === 'rock' || t?.kind === 'bedrock') this.shake = Math.max(this.shake, 1.5);
+          break;
+        }
+        case 'ore': {
+          const t = tileOf(e.ore) || tileOf(e.tile);
+          this.float(cx(e.x), cx(e.y) - 6, `+$${Math.round(e.value ?? t?.value ?? 0)}`, 'ore', P[t?.ink || 'a']);
+          this.pickup(cx(e.x), cx(e.y), t?.icon || ICON.ore, P[t?.ink || 'a']);
+          for (let i = 0; i < 6; i++) this.spark(cx(e.x), cx(e.y), i % 2 ? P.a : P.b, 1.2);
+          break;
+        }
+        case 'cargo-full': this.podFloat('CARGO FULL', 'warn', P.dark); break;
+        case 'fuel-cell':
+          this.float(cx(e.x), cx(e.y) - 6, `+${Math.round(e.amount ?? 0)} FUEL`, 'fuel', P.b);
+          this.ring(cx(e.x), cx(e.y), P.b, 60, 0.5, 2);
+          break;
+        case 'crate':
+          this.float(cx(e.x), cx(e.y) - 6, `+$${Math.round(e.credits ?? 0)}`, 'crate', P.a);
+          for (let i = 0; i < 10; i++) this.chip(cx(e.x), cx(e.y), i % 2 ? P.dark : P.a, 2, 1);
+          break;
+        case 'fossil':
+          this.float(cx(e.x), cx(e.y) - 6, 'FOSSIL', 'find', P.b);
+          this.ring(cx(e.x), cx(e.y), P.a, 70, 0.6, 2);
+          break;
+        case 'artifact':
+          this.float(cx(e.x), cx(e.y) - 8, 'ARTIFACT!', 'find big', P.a);
+          this.ring(cx(e.x), cx(e.y), P.a, 120, 0.8, 3);
+          this.ring(cx(e.x), cx(e.y), P.b, 80, 0.6, 2);
+          for (let i = 0; i < 22; i++) this.spark(cx(e.x), cx(e.y), i % 2 ? P.a : P.b, 2);
+          this.white = Math.max(this.white, 0.35);
+          break;
+        case 'gas':
+          this.ring(cx(e.x), cx(e.y), P.b, 140, 0.55, 4);
+          this.ring(cx(e.x), cx(e.y), P.a, 90, 0.45, 2.5);
+          for (let i = 0; i < 9; i++) this.puff(cx(e.x) + (Math.random() - 0.5) * 24, cx(e.y) + (Math.random() - 0.5) * 24, 10 + Math.random() * 8, P.b, 0.9);
+          for (let i = 0; i < 14; i++) this.chip(cx(e.x), cx(e.y), i % 2 ? P.b : P.dark, 3, 1);
+          this.shake = Math.max(this.shake, 6);
+          break;
+        case 'heat':
+          if (this.heatCool <= 0) { this.heatCool = 0.6; this.podFloat(`-${Math.max(1, Math.round(e.dmg))} HEAT`, 'hurt', P.a); }
+          this.hurt = Math.max(this.hurt, 0.25);
+          break;
+        case 'hurt':
+          this.hurt = Math.max(this.hurt, 0.7);
+          this.shake = Math.max(this.shake, 4);
+          if (e.source !== 'heat') this.podFloat(`-${Math.max(1, Math.round(e.dmg))}`, 'hurt', P.a);
+          break;
+        case 'critter-hit':
+          for (let i = 0; i < 6; i++) this.chip(cx(e.x), cx(e.y), i % 2 ? P.a : P.dark, 1.8, 0.8);
+          break;
+        case 'critter-kill':
+          for (let i = 0; i < 16; i++) this.chip(cx(e.x), cx(e.y), i % 3 ? P.a : P.dark, 2.6, 1);
+          this.ring(cx(e.x), cx(e.y), P.a, 70, 0.4, 2);
+          if (e.bounty) this.float(cx(e.x), cx(e.y) - 6, `+$${Math.round(e.bounty)}`, 'ore', P.a);
+          break;
+        case 'bomb':
+          this.ring(cx(e.x), cx(e.y), P.dark, 170, 0.5, 5);
+          this.ring(cx(e.x), cx(e.y), P.a, 110, 0.6, 3);
+          for (let i = 0; i < 30; i++) this.chip(cx(e.x), cx(e.y), [P.a, P.b, P.dark][i % 3], 4, 1.2);
+          for (let i = 0; i < 6; i++) this.puff(cx(e.x) + (Math.random() - 0.5) * 30, cx(e.y) + (Math.random() - 0.5) * 30, 12, P.dark, 0.7);
+          this.shake = Math.max(this.shake, 8);
+          this.white = Math.max(this.white, 0.5);
+          break;
+        case 'land':
+          this.shake = Math.max(this.shake, 1.2);
+          for (let i = 0; i < 4; i++) this.puff(cx(e.x) + (i - 1.5) * 5, cx(e.y) + 8, 3, this.pal.a, 0.4);
+          break;
+        case 'blocked':
+          for (let i = 0; i < 4; i++) this.spark(cx(e.x), cx(e.y), P.dark, 0.9);
+          break;
+        case 'depth-record': this.podFloat(`RECORD ${Math.round(e.depth)} m`, 'record', P.b); break;
+        case 'core-hit': {
+          if (this.coreCool <= 0) {
+            this.coreCool = 0.08;
+            const pod = this.game?.dive?.pod;
+            const d = pod?.drilling;
+            const x = d ? (cx(d.x) + cx(pod.x)) / 2 : this.core ? this.core.cx : 240;
+            const y = d ? (cx(d.y) + cx(pod.y)) / 2 : this.core ? this.core.cy : 0;
+            this.spark(x, y, P.a, 1.6); this.spark(x, y, P.paper, 1.6);
+            this.shake = Math.max(this.shake, 1.2);
+          }
+          break;
+        }
+        case 'core-crack': {
+          const c = this.core;
+          const x = c ? c.cx : 240, y = c ? c.cy : this.camY + 200;
+          this.ring(x, y, P.a, 420, 1.1, 8);
+          this.ring(x, y, P.b, 300, 0.9, 5);
+          this.ring(x, y, P.dark, 200, 0.7, 3);
+          for (let i = 0; i < 50; i++) this.chip(x, y, [P.a, P.b, P.dark, P.ab][i % 4], 5, 1.6);
+          this.white = 1;
+          this.shake = 14;
+          this.float(x, y - 30, 'CORE CRACKED', 'record big', P.a);
+          break;
+        }
+        case 'launch': case 'win': this.white = 1; this.caches = {}; break;
+        case 'buy': this.caches.baseKey = null; break;
+        case 'drone-income':
+          if (this.game?.phase !== 'dive' && e.credits >= 1 && Math.random() < 0.5) {
+            const d = this.droneSpots?.[Math.floor(Math.random() * (this.droneSpots?.length || 1))];
+            if (d) this.float(d[0], d[1] - 8, `+$${Math.round(e.credits)}`, 'drone', this.pal.b);
+          }
+          break;
+        default: break;
       }
     }
   }
 
-  spark(x, y, color, power) {
-    const a = Math.random() * Math.PI * 2;
-    const sp = (20 + Math.random() * 50) * power;
-    this.particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 30, life: 0.4 + Math.random() * 0.4, color });
+  inkAt(x, y) {
+    const d = this.game?.dive;
+    const dirt = this.bandDirt(y);
+    const t = d ? tileOf(d.grid[y * d.cols + x]) : null;
+    if (t && t.kind === 'dirt' && t.ink) return t.ink;
+    return TILES[dirt]?.ink || 'a';
   }
 
-  float(x, y, text, kind) {
+  // ---------- particles ----------
+  chip(x, y, color, power = 1, life = 0.8) {
+    const a = Math.random() * TAU;
+    const sp = (15 + Math.random() * 45) * power;
+    this.particles.push({ k: 'chip', x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 25 * power, r: Math.random() * TAU, vr: (Math.random() - 0.5) * 18,
+      s: 0.9 + Math.random() * 1.6, color, life: life * (0.6 + Math.random() * 0.6), max: life, seed: Math.random() * 1000 | 0 });
+  }
+  spark(x, y, color, power = 1) {
+    const a = Math.random() * TAU;
+    const sp = (50 + Math.random() * 90) * power;
+    this.particles.push({ k: 'spark', x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, color, life: 0.25 + Math.random() * 0.25, max: 0.5 });
+  }
+  puff(x, y, r, color, life = 0.6) {
+    this.particles.push({ k: 'puff', x, y, vx: (Math.random() - 0.5) * 10, vy: -6 - Math.random() * 8, r, color, life, max: life });
+  }
+  ring(x, y, color, speed, life, w) {
+    this.particles.push({ k: 'ring', x, y, r: 2, vr: speed, color, life, max: life, w });
+  }
+  pickup(wx, wy, icon, color) {
+    this.pickups.push({ x: wx, y: wy - this.camY, icon, color, t: 0, dur: 0.75 + Math.random() * 0.15, bend: (Math.random() - 0.5) * 80 });
+  }
+
+  // ---------- floaters (crisp DOM text over the canvas) ----------
+  float(wx, wy, text, kind, color) {
+    if (!this.floatersEl || typeof document === 'undefined') return;
+    if (this.floaters.length > 14) { const old = this.floaters.shift(); old.el.remove(); }
     const el = document.createElement('div');
     el.className = `floater ${kind}`;
     el.textContent = text;
-    el.style.left = `${x * this.scale}px`;
-    el.style.top = `${y * this.scale}px`;
-    this.floatersEl.appendChild(el);
-    setTimeout(() => el.remove(), 900);
-  }
-
-  update(dt) {
-    this.t += dt;
-    this.pop = Math.min(1, this.pop + dt * 8);
-    this.flash = Math.max(0, this.flash - dt * 6);
-    this.shake = Math.max(0, this.shake - dt * 18);
-    for (const p of this.particles) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 160 * dt; }
-    this.particles = this.particles.filter((p) => p.life > 0);
-  }
-
-  draw() {
-    const c = this.ctx;
-    c.setTransform(1, 0, 0, 1, 0, 0);
-    if (this.shake) c.translate(Math.round((Math.random() - 0.5) * this.shake), Math.round((Math.random() - 0.5) * this.shake));
-    c.drawImage(this.backdrop, 0, 0);
-    for (let i = 0; i < RULES.lanes; i++) {
-      const x = laneX(i);
-      if (i === this.lane) {
-        const s = this.sp.slime;
-        const rise = Math.round((1 - this.pop) * 20);
-        const bob = Math.round(Math.sin(this.t * 10) * 1);
-        c.save();
-        c.beginPath(); c.rect(x - 20, 0, 40, HOLE_Y + 2); c.clip();
-        drawSprite(c, s.img, 'slime', x - 16, HOLE_Y - 30 + rise + bob, 32);
-        c.restore();
-      }
-      // hole rim in front
-      c.fillStyle = '#120c08';
-      c.fillRect(x - 16, HOLE_Y, 32, 4);
-      c.fillStyle = '#5a4a32';
-      c.fillRect(x - 18, HOLE_Y + 3, 36, 3);
-    }
-    for (const p of this.particles) {
-      c.globalAlpha = Math.min(1, p.life / 0.3);
-      c.fillStyle = p.color;
-      c.fillRect(Math.round(p.x), Math.round(p.y), 1, 1);
-    }
-    c.globalAlpha = 1;
-    if (this.flash) { c.fillStyle = `rgba(255,255,255,${this.flash * 0.15})`; c.fillRect(0, 0, W, H); }
-  }
-
-  paintBackdrop() {
-    const cv = document.createElement('canvas');
-    cv.width = W; cv.height = H;
-    const c = cv.getContext('2d');
-    const rng = makeRng(7);
-    const horizon = 112;
-    THEME.sky.forEach((col, b) => {
-      const y0 = Math.round((b / THEME.sky.length) * horizon);
-      c.fillStyle = col;
-      c.fillRect(0, y0, W, horizon - y0);
+    const big = kind.includes('big');
+    Object.assign(el.style, {
+      position: 'absolute', left: '0', top: '0', whiteSpace: 'nowrap', pointerEvents: 'none', zIndex: '3',
+      fontFamily: FONT_HEAD, fontSize: `${Math.round((big ? 16 : 9) * this.cssScale)}px`, lineHeight: '1', letterSpacing: '0.02em',
+      color: color || this.pal.dark, textShadow: `${Math.max(1, this.cssScale * 0.7)}px ${Math.max(1, this.cssScale * 0.7)}px 0 ${this.pal.paper}, -1px -1px 0 ${this.pal.paper}, 1px -1px 0 ${this.pal.paper}, -1px 1px 0 ${this.pal.paper}`,
+      willChange: 'transform, opacity',
     });
-    c.fillStyle = '#ffd27a';
-    for (let y = -14; y <= 14; y++) { const w = Math.round(Math.sqrt(196 - y * y)); c.fillRect(236 - w, 70 + y, w * 2, 1); }
-    const ridge = (color, base, amp, step) => {
-      c.fillStyle = color;
-      let h = base - rng.next() * amp;
-      for (let x = 0; x < W; x += step) {
-        const nh = base - rng.next() * amp;
-        for (let i = 0; i < step; i++) { const yy = Math.round(h + ((nh - h) * i) / step); c.fillRect(x + i, yy, 1, H - yy); }
-        h = nh;
+    this.floatersEl.appendChild(el);
+    this.floaters.push({ el, x: wx, y: wy, age: 0, life: big ? 1.8 : 1.0 });
+  }
+  podFloat(text, kind, color) {
+    const p = this.game?.dive?.pod;
+    if (p) this.float((p.fx ?? p.x) * C + C / 2, (p.fy ?? p.y) * C - 4, text, kind, color);
+  }
+
+  // ---------- update ----------
+  update(dt) {
+    dt = Math.min(dt, 0.05);
+    this.t += dt;
+    this.shake = Math.max(0, this.shake - dt * 22);
+    this.hurt = Math.max(0, this.hurt - dt * 2.5);
+    this.white = Math.max(0, this.white - dt * 2.2);
+    this.vib = Math.max(0, this.vib - dt);
+    this.heatCool -= dt; this.coreCool -= dt;
+    for (const p of this.particles) {
+      p.life -= dt;
+      if (p.k === 'ring') { p.r += p.vr * dt; continue; }
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      if (p.k === 'chip') { p.vy += 260 * dt; p.r += p.vr * dt; p.vx *= 0.98; }
+      else if (p.k === 'spark') { p.vx *= 0.9; p.vy *= 0.9; }
+      else if (p.k === 'puff') { p.r += dt * 10; p.vx *= 0.95; }
+    }
+    this.particles = this.particles.filter((p) => p.life > 0);
+    if (this.particles.length > 500) this.particles.splice(0, this.particles.length - 500);
+    for (const p of this.pickups) p.t += dt;
+    this.pickups = this.pickups.filter((p) => p.t < p.dur);
+    const g = this.game;
+    const d = g?.dive;
+    if (d && g.phase === 'dive') {
+      if (d !== this.diveRef) this.newDive();
+      this.trackTrail(d.pod);
+      const pod = d.pod;
+      const py = (pod.fy ?? pod.y) * C + C / 2;
+      const look = pod.dir === 'down' ? 36 : pod.dir === 'up' ? -30 : 10;
+      const maxCam = Math.max(0, d.rows * C - VIEW_H);
+      const target = clamp(py - VIEW_H * 0.42 + look, 0, maxCam);
+      if (!this.camInit) { this.camY = target; this.camInit = true; }
+      this.camY += (target - this.camY) * Math.min(1, dt * 5);
+    }
+    for (const f of this.floaters) f.age += dt;
+    const keep = [];
+    for (const f of this.floaters) { if (f.age < f.life) keep.push(f); else f.el.remove(); }
+    this.floaters = keep;
+  }
+
+  newDive() {
+    const d = this.game?.dive;
+    this.diveRef = d;
+    this.chunks.clear();
+    this.camInit = false;
+    this.particles = [];
+    this.trail = [];
+    this.core = null;
+    if (!d) return;
+    this.startX = d.pod.x;
+    this.trail = [{ x: d.pod.x, y: d.pod.y }];
+    // locate the core block
+    const coreIdx = TILE_IDS.indexOf('core');
+    let x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1;
+    if (coreIdx > 0) {
+      for (let i = d.grid.length - 1; i >= 0; i--) {
+        if (d.grid[i] !== coreIdx) continue;
+        const x = i % d.cols, y = (i / d.cols) | 0;
+        x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
       }
+    }
+    if (x1 >= 0) {
+      this.core = { x0, x1, y0, y1, cx: ((x0 + x1 + 1) / 2) * C, cy: ((y0 + y1 + 1) / 2) * C, w: (x1 - x0 + 1) * C, h: (y1 - y0 + 1) * C, cracks: makeCracks(d.seed || 7) };
+    }
+  }
+
+  trackTrail(pod) {
+    const last = this.trail[this.trail.length - 1];
+    if (last && last.x === pod.x && last.y === pod.y) return;
+    const i = this.trail.findIndex((p) => p.x === pod.x && p.y === pod.y);
+    if (i >= 0) this.trail.length = i + 1;
+    else this.trail.push({ x: pod.x, y: pod.y });
+  }
+
+  // ---------- world helpers ----------
+  bandDirt(y) {
+    const pl = this.planet();
+    const g = y - SURF;
+    const bands = pl.bands || [];
+    for (const b of bands) if (g >= b.from && g < b.to) return b.dirt;
+    return bands.length ? bands[bands.length - 1].dirt : TILE_IDS.find((id) => TILES[id].kind === 'dirt');
+  }
+  bandIndex(y) {
+    const bands = this.planet().bands || [];
+    const g = y - SURF;
+    for (let i = 0; i < bands.length; i++) if (g >= bands[i].from && g < bands[i].to) return i;
+    return bands.length - 1;
+  }
+
+  // ---------- drawing ----------
+  draw() {
+    const ctx = this.ctx;
+    const k = this.k;
+    const P = this.palette();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = P.paper;
+    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    const sx = this.shake ? (Math.random() - 0.5) * this.shake : 0;
+    const sy = this.shake ? (Math.random() - 0.5) * this.shake : 0;
+    ctx.setTransform(k, 0, 0, k, sx * k, sy * k);
+    const g = this.game;
+    if (g && g.phase === 'dive' && g.dive) this.drawDive(ctx, g.dive);
+    else this.drawBase(ctx);
+    // screen-space effects
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    this.drawPickups(ctx);
+    this.drawEffects(ctx);
+    this.finishPrint(ctx);
+    this.placeFloaters();
+  }
+
+  finishPrint(ctx) {
+    const P = this.pal;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = this.grain;
+    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = this.speck;
+    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    ctx.globalAlpha = 1;
+    // soft printed edge: the ink fades a touch at the sheet border
+    ctx.globalCompositeOperation = 'source-over';
+    const w = this.canvas.width, h = this.canvas.height;
+    const e = 3 * this.k;
+    ctx.fillStyle = rgba(P.paper, 0.5);
+    ctx.fillRect(0, 0, w, e * 0.5); ctx.fillRect(0, h - e * 0.5, w, e * 0.5); ctx.fillRect(0, 0, e * 0.5, h); ctx.fillRect(w - e * 0.5, 0, e * 0.5, h);
+  }
+
+  placeFloaters() {
+    const s = this.cssScale;
+    const inDive = this.game?.phase === 'dive';
+    for (const f of this.floaters) {
+      const u = f.age / f.life;
+      const rise = 26 * (1 - Math.pow(1 - Math.min(1, u * 1.6), 3));
+      const x = f.x * s;
+      const y = (f.y - (inDive ? this.camY : 0) - rise) * s;
+      const pop = u < 0.12 ? 0.6 + (u / 0.12) * 0.55 : u < 0.22 ? 1.15 - ((u - 0.12) / 0.1) * 0.15 : 1;
+      f.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -100%) scale(${pop.toFixed(3)})`;
+      f.el.style.opacity = u > 0.7 ? ((1 - u) / 0.3).toFixed(3) : '1';
+    }
+  }
+
+  // ===== DIVE =====
+  drawDive(ctx, d) {
+    const P = this.pal;
+    const cam = Math.round(this.camY * this.k) / this.k;
+    const r0 = Math.max(0, Math.floor(cam / C) - 1);
+    const r1 = Math.min(d.rows - 1, Math.ceil((cam + VIEW_H) / C) + 1);
+    // sky + surface
+    if (cam < SURF * C + 40) this.drawSky(ctx, cam);
+    // ground chunks
+    const c0 = Math.floor(r0 / CH), c1 = Math.floor(r1 / CH);
+    this.rendered = 0;
+    for (let ci = c0; ci <= c1; ci++) {
+      const ch = this.chunk(d, ci);
+      ctx.drawImage(ch, 0, ci * CH * C - cam, VIEW_W, CH * C);
+    }
+    // warm the next chunk below (or above) on quiet frames so scrolling never hitches
+    if (!this.rendered) {
+      for (const ci of [c1 + 1, c0 - 1]) {
+        if (ci >= 0 && ci * CH < d.rows && !this.chunks.has(ci)) { this.chunk(d, ci); break; }
+      }
+    }
+    ctx.save();
+    ctx.translate(0, -cam);
+    if (cam < SURF * C + 40) this.drawSurfaceProps(ctx, d);
+    this.drawLive(ctx, d, r0, r1);
+    this.drawDepthMarks(ctx, d, r0, r1);
+    this.drawCable(ctx, d);
+    this.drawCritters(ctx, d);
+    this.drawPod(ctx, d);
+    this.drawParticles(ctx);
+    ctx.restore();
+    // low fuel vignette
+    const fuelFrac = d.fuelMax ? d.fuel / d.fuelMax : 1;
+    if (fuelFrac < 0.25 && !d.over) {
+      const pulse = (0.5 + 0.5 * Math.sin(this.t * (fuelFrac < 0.1 ? 9 : 5))) * (1 - fuelFrac / 0.25 * 0.6);
+      this.vignette(ctx, P.dark, 0.55 * pulse);
+    }
+    const hullFrac = d.hullMax ? d.hull / d.hullMax : 1;
+    if (hullFrac < 0.3 && !d.over) this.vignette(ctx, P.a, 0.35 * (0.5 + 0.5 * Math.sin(this.t * 6)));
+  }
+
+  vignette(ctx, color, a) {
+    // stepped halftone rings, like a printed gradient
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    const steps = 4;
+    for (let i = 0; i < steps; i++) {
+      const f = 1 - i * 0.07;
+      ctx.fillStyle = halftone(ctx, color, clamp(a * (0.35 + i * 0.22), 0, 1), this.k, ANGLE.dark, 3);
+      ctx.beginPath();
+      ctx.rect(-10, -10, VIEW_W + 20, VIEW_H + 20);
+      ctx.ellipse(VIEW_W / 2, VIEW_H / 2, VIEW_W * 0.7 * f, VIEW_H * 0.86 * f, 0, 0, TAU);
+      ctx.fill('evenodd');
+      if (i === 0) ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+  }
+
+  // --- sky (cached per planet) ---
+  drawSky(ctx, cam) {
+    const key = `sky${this.palKey}`;
+    if (!this.caches[key]) this.caches[key] = this.paintSky(SURF * C);
+    ctx.drawImage(this.caches[key], 0, -cam, VIEW_W, SURF * C);
+  }
+
+  paintSky(h) {
+    const k = this.k, P = this.pal;
+    const cv = makeCanvas(VIEW_W * k, h * k);
+    const c = cv.getContext('2d');
+    c.setTransform(k, 0, 0, k, 0, 0);
+    c.fillStyle = P.paper; c.fillRect(0, 0, VIEW_W, h);
+    c.globalCompositeOperation = 'multiply';
+    // banded halftone gradient (riso sky)
+    const steps = 6;
+    for (let i = 0; i < steps; i++) {
+      c.fillStyle = halftone(c, P.b, 0.34 - i * 0.05, k, ANGLE.b, 3);
+      c.fillRect(0, (i / steps) * h, VIEW_W, h / steps + 0.5);
+    }
+    // big planet/moon low in the sky
+    c.fillStyle = halftone(c, P.a, 0.55, k, ANGLE.a, 3);
+    c.beginPath(); c.arc(388, h * 0.62, 34, 0, TAU); c.fill();
+    c.fillStyle = P.a; c.globalAlpha = 0.85;
+    c.beginPath(); c.arc(388, h * 0.62, 34, Math.PI * 0.6, Math.PI * 1.6, false); c.arc(398, h * 0.62 - 6, 34, Math.PI * 1.55, Math.PI * 0.65, true); c.fill();
+    c.globalAlpha = 1;
+    // far ridge (b) and near ridge (a): overprint
+    ridge(c, h, h - 18, 12, 31, halftone(c, P.b, 0.6, k, ANGLE.b, 3));
+    ridge(c, h, h - 8, 8, 57, halftone(c, P.a, 0.45, k, ANGLE.a, 3));
+    // stars (paper)
+    c.globalCompositeOperation = 'source-over';
+    c.fillStyle = P.paper;
+    for (let i = 0; i < 18; i++) star(c, hash2(i, 1, 3) * VIEW_W, hash2(i, 2, 3) * h * 0.45, 0.8 + hash2(i, 3, 3) * 1.4);
+    return cv;
+  }
+
+  drawSurfaceProps(ctx, d) {
+    const P = this.pal;
+    const gy = SURF * C;
+    const sx = this.startX * C + C / 2;
+    // ground line
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.strokeStyle = P.dark; ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    for (let x = 0; x <= VIEW_W; x += 6) {
+      const yy = gy + Math.sin(x * 0.31) * 0.5 + (hash2(x, 9, 2) - 0.5) * 0.8;
+      if (x === 0) ctx.moveTo(x, yy); else ctx.lineTo(x, yy);
+    }
+    ctx.stroke();
+    ctx.restore();
+    // rig over the shaft, base dome to the side
+    const domeX = sx > VIEW_W / 2 ? sx - 74 : sx + 74;
+    drawIconPrint(ctx, ICON.dome, domeX, gy - 15, 34, { paper: P.paper, main: P.b, shadow: P.a, halo: 1.4, off: [1.2, 0.8] });
+    drawIconPrint(ctx, ICON.dish, domeX + (domeX > sx ? 30 : -30), gy - 10, 20, { paper: P.paper, main: P.dark, shadow: P.a, halo: 1.2 });
+    drawIconPrint(ctx, ICON.tank, domeX + (domeX > sx ? -28 : 28), gy - 7, 14, { paper: P.paper, main: P.a, shadow: P.b, halo: 1.2 });
+    drawIconPrint(ctx, ICON.rig, sx, gy - 21, 44, { paper: P.paper, main: P.dark, shadow: P.a, halo: 1.2, off: [1.2, 0.6] });
+    // blinking beacon on the rig
+    if (Math.sin(this.t * 4) > 0) {
+      ctx.save(); ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = halftone(ctx, P.a, 0.5, this.k, ANGLE.a, 2);
+      ctx.beginPath(); ctx.arc(sx + 1, gy - 42, 5, 0, TAU); ctx.fill();
+      ctx.fillStyle = P.a; ctx.beginPath(); ctx.arc(sx + 1, gy - 42, 1.6, 0, TAU); ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // --- the ground: cached chunks ---
+  chunk(d, ci) {
+    let ch = this.chunks.get(ci);
+    const yA = Math.max(0, ci * CH - 1), yB = Math.min(d.rows, ci * CH + CH + 1);
+    const a = yA * d.cols, b = yB * d.cols;
+    let rA = ci * CH, rB = ci * CH + CH - 1;
+    if (ch) {
+      let lo = 1e9, hi = -1;
+      for (let i = a; i < b; i++) {
+        if (ch.grid[i - a] !== d.grid[i] || ch.seen[i - a] !== (d.seen ? d.seen[i] : 1)) {
+          const r = (i / d.cols) | 0;
+          if (r < lo) lo = r;
+          hi = r;
+        }
+      }
+      if (hi < 0) return ch.canvas;
+      rA = Math.max(rA, lo - 1); rB = Math.min(rB, hi + 1);
+    } else {
+      if (this.chunks.size > 10) {
+        const far = [...this.chunks.keys()].sort((p, q) => Math.abs(q - ci) - Math.abs(p - ci))[0];
+        this.chunks.delete(far);
+      }
+      const canvas = makeCanvas(VIEW_W * this.k, CH * C * this.k);
+      ch = { canvas, grid: new Uint16Array(b - a), seen: new Uint8Array(b - a), noise: coverageNoise(canvas.width, canvas.height, 16, ci * 3 + 1, 0.5) };
+      this.chunks.set(ci, ch);
+    }
+    for (let i = a; i < b; i++) { ch.grid[i - a] = d.grid[i]; ch.seen[i - a] = d.seen ? d.seen[i] : 1; }
+    this.renderChunk(d, ci, ch.canvas, rA, rB, ch.noise);
+    this.rendered = (this.rendered || 0) + 1;
+    return ch.canvas;
+  }
+
+  layerSet() {
+    if (!this.layers) {
+      const w = Math.ceil(VIEW_W * this.k), h = Math.ceil(CH * C * this.k);
+      this.layers = { a: makeCanvas(w, h), b: makeCanvas(w, h), dark: makeCanvas(w, h) };
+    }
+    return this.layers;
+  }
+
+  renderChunk(d, ci, out, rA, rB, noise) {
+    const k = this.k, P = this.pal;
+    const L = this.layerSet();
+    const y0 = ci * CH;
+    const oy = y0 * C;
+    const cols = d.cols;
+    const L2 = {};
+    const clipY = Math.floor((rA * C - oy) * k) - 1, clipH = Math.ceil((rB - rA + 1) * C * k) + 2;
+    for (const n of ['a', 'b', 'dark']) {
+      const c = L[n].getContext('2d');
+      c.setTransform(1, 0, 0, 1, 0, 0);
+      c.globalCompositeOperation = 'source-over';
+      c.globalAlpha = 1;
+      c.save();
+      c.beginPath(); c.rect(0, clipY, L[n].width, clipH); c.clip();
+      c.clearRect(0, clipY, L[n].width, clipH);
+      c.setTransform(k, 0, 0, k, 0, -oy * k);
+      L2[n] = c;
+    }
+    const A = L2.a, B = L2.b, D = L2.dark;
+    const ink = { a: A, b: B };
+    const other = { a: 'b', b: 'a' };
+    const open = (x, y) => {
+      if (x < 0 || x >= cols) return false;
+      if (y < SURF) return true;
+      if (y >= d.rows) return false;
+      return d.grid[y * cols + x] === 0;
     };
-    ridge(THEME.far, 100, 46, 16);
-    ridge(THEME.mid, 114, 22, 8);
-    c.fillStyle = THEME.ground;
-    c.fillRect(0, 118, W, H - 118);
-    c.fillStyle = THEME.ground2;
-    for (let i = 0; i < 700; i++) c.fillRect(rng.int(0, W), rng.int(119, H), rng.int(1, 3), 1);
-    if (this.sp.grass) for (let x = 0; x < W; x += 18 + rng.int(0, 22)) c.drawImage(this.sp.grass.img, x, 116 + rng.int(0, 2), 16, 16);
-    if (this.sp.tree) { c.drawImage(this.sp.tree.img, 2, 86, 32, 32); c.drawImage(this.sp.tree.img, 288, 84, 32, 32); }
+    const ya = Math.max(SURF, rA - 1), yb = Math.min(d.rows - 1, rB + 1);
+    const groundTop = SURF * C;
+
+    // 1) dirt: halftone in the band ink, a lighter screen of the other ink, clumps, strata
+    for (let y = ya; y <= yb; y++) {
+      const dirtId = this.bandDirt(y);
+      const dt = TILES[dirtId] || { ink: 'a', shade: 0.25 };
+      const bi = this.bandIndex(y);
+      const ik = dt.ink || 'a';
+      const shade = dt.shade ?? 0.25;
+      for (let x = 0; x < cols; x++) {
+        const tid = d.grid[y * cols + x];
+        if (tid === 0) continue;
+        const t = TILES[TILE_IDS[tid]];
+        let useDirt = dt, useInk = ik, useShade = shade;
+        if (t.kind === 'dirt') { useDirt = t; useInk = t.ink || ik; useShade = t.shade ?? shade; }
+        const v = (hash2(x >> 1, y >> 1, 41) - 0.5) * 0.08;
+        ink[useInk].fillStyle = halftone(ink[useInk], P[useInk], useShade + v, k, ANGLE[useInk], 2.6);
+        ink[useInk].fillRect(x * C, y * C, C, C);
+        const o = other[useInk];
+        ink[o].fillStyle = halftone(ink[o], P[o], 0.06 + bi * 0.05, k, ANGLE[o], 2.6);
+        ink[o].fillRect(x * C, y * C, C, C);
+        void useDirt;
+      }
+    }
+    // clumps and pebbles (drawn over dirt, carved away later where tunnels are)
+    for (let y = ya; y <= yb; y++) {
+      const dt = TILES[this.bandDirt(y)] || { ink: 'a', shade: 0.25 };
+      const ik = dt.ink || 'a';
+      for (let x = 0; x < cols; x++) {
+        if (d.grid[y * cols + x] === 0) continue;
+        const h = hash2(x, y, 17);
+        if (h < 0.42) {
+          const r = 4 + hash2(x, y, 18) * 6;
+          const bx = x * C + hash2(x, y, 19) * C, by = y * C + hash2(x, y, 20) * C;
+          ink[ik].fillStyle = halftone(ink[ik], P[ik], (dt.shade ?? 0.25) + 0.2, k, ANGLE[ik], 2.6);
+          ink[ik].fill(blobPath(bx, by, r, 7, x * 31 + y, 0.3));
+        }
+        if (h > 0.6) {
+          const n = 1 + Math.floor(hash2(x, y, 21) * 3);
+          for (let j = 0; j < n; j++) {
+            const px = x * C + 2 + hash2(x, y, 22 + j) * (C - 4), py = y * C + 2 + hash2(x, y, 30 + j) * (C - 4);
+            const pr = 0.7 + hash2(x, y, 40 + j) * 1.4;
+            const pc = hash2(x, y, 50 + j) < 0.5 ? D : ink[other[ik]];
+            pc.fillStyle = pc === D ? rgba(P.dark, 0.75) : P[other[ik]];
+            pc.fill(blobPath(px, py, pr, 5, x * 7 + y * 3 + j, 0.3));
+          }
+        }
+        if (hash2(x, y, 60) < 0.3) {
+          // a strata dash
+          const sx = x * C + hash2(x, y, 61) * 8, sy = y * C + 3 + hash2(x, y, 62) * (C - 6), len = 6 + hash2(x, y, 63) * 10;
+          D.strokeStyle = rgba(P.dark, 0.35); D.lineWidth = 0.6;
+          D.beginPath(); D.moveTo(sx, sy); D.quadraticCurveTo(sx + len / 2, sy + (hash2(x, y, 64) - 0.5) * 3, sx + len, sy); D.stroke();
+        }
+      }
+    }
+    // band boundaries: a wavy printed rule plus a dense seam
+    const bands = this.planet().bands || [];
+    for (const band of bands) {
+      const by = (band.from + SURF) * C;
+      if (by < ya * C - C || by > (yb + 1) * C + C) continue;
+      const path = new Path2D();
+      for (let x = 0; x <= VIEW_W; x += 4) {
+        const yy = by + Math.sin(x * 0.07 + band.from) * 2.2 + Math.sin(x * 0.23) * 0.8;
+        if (x === 0) path.moveTo(x, yy); else path.lineTo(x, yy);
+      }
+      if (band.from) { D.strokeStyle = rgba(P.dark, 0.85); D.lineWidth = 1.1; D.stroke(path); }
+      const seam = new Path2D(path); seam.lineTo(VIEW_W, by + 7); seam.lineTo(0, by + 7); seam.closePath();
+      const ik = TILES[band.dirt]?.ink || 'a';
+      ink[ik].fillStyle = halftone(ink[ik], P[ik], 0.6, k, ANGLE[ik], 2.6);
+      ink[ik].fill(seam);
+    }
+
+    // 2) tunnels: rounded where rock surrounds them
+    const R = 6.5;
+    const tun = new Path2D();
+    const fillets = new Path2D();
+    let anyTunnel = false;
+    for (let y = ya; y <= yb; y++) {
+      for (let x = 0; x < cols; x++) {
+        if (d.grid[y * cols + x] !== 0) continue;
+        anyTunnel = true;
+        const u = open(x, y - 1), dn = open(x, y + 1), l = open(x - 1, y), r = open(x + 1, y);
+        const X = x * C, Y = y * C;
+        tun.roundRect(X - 0.01, Y - 0.01, C + 0.02, C + 0.02, [!u && !l ? R : 0, !u && !r ? R : 0, !dn && !r ? R : 0, !dn && !l ? R : 0]);
+        // rock corners that poke into the tunnel get rounded off
+        const corner = (ox, oy, cxn, cyn) => {
+          const px = X + ox * C, py = Y + oy * C; // the shared corner point
+          const sxn = cxn > 0 ? 1 : -1, syn = cyn > 0 ? 1 : -1;
+          const f = new Path2D();
+          f.moveTo(px, py);
+          f.lineTo(px + sxn * R, py);
+          f.arc(px + sxn * R, py + syn * R, R, syn > 0 ? -Math.PI / 2 : Math.PI / 2, sxn > 0 ? Math.PI : 0, (sxn > 0) === (syn > 0));
+          f.closePath();
+          fillets.addPath(f);
+        };
+        if (u && l && !open(x - 1, y - 1) && y - 1 >= SURF) corner(0, 0, -1, -1);
+        if (u && r && !open(x + 1, y - 1) && y - 1 >= SURF) corner(1, 0, 1, -1);
+        if (dn && l && !open(x - 1, y + 1)) corner(0, 1, -1, 1);
+        if (dn && r && !open(x + 1, y + 1)) corner(1, 1, 1, 1);
+      }
+    }
+    tun.addPath(fillets);
+    if (anyTunnel) {
+      // ground clip so tunnels never cut into the sky band
+      const clipG = (c) => { c.save(); c.beginPath(); c.rect(0, groundTop, VIEW_W, 1e5); c.clip(); };
+      // dense rim in the band ink and a dark dotted lip
+      for (const n of ['a', 'b']) {
+        clipG(ink[n]);
+        ink[n].strokeStyle = halftone(ink[n], P[n], 0.5, k, ANGLE[n], 2.6);
+        ink[n].lineWidth = 6.5; ink[n].lineJoin = 'round';
+        ink[n].stroke(tun);
+        ink[n].restore();
+      }
+      clipG(D);
+      D.strokeStyle = rgba(P.dark, 0.9); D.lineWidth = 2.6; D.lineJoin = 'round'; D.stroke(tun);
+      D.restore();
+      for (const c of [A, B, D]) { clipG(c); c.globalCompositeOperation = 'destination-out'; c.fill(tun); c.globalCompositeOperation = 'source-over'; c.restore(); }
+      // back wall: dense dark screen, a blue wash, a solid shadow under the ceiling
+      clipG(D);
+      D.fillStyle = rgba(P.dark, 0.85);
+      D.fill(tun);
+      D.save(); D.clip(tun); D.translate(2.2, 3.2);
+      D.globalCompositeOperation = 'destination-out';
+      D.fillStyle = '#000'; D.fill(tun);
+      D.globalCompositeOperation = 'source-over';
+      D.fillStyle = halftone(D, P.dark, 0.6, k, ANGLE.dark, 2.4);
+      D.fill(tun);
+      D.restore();
+      D.restore();
+      clipG(B);
+      B.fillStyle = halftone(B, P.b, 0.75, k, ANGLE.b, 2.4);
+      B.fill(tun);
+      B.restore();
+    }
+
+    // 3) cell contents
+    for (let y = ya; y <= yb; y++) {
+      for (let x = 0; x < cols; x++) {
+        const i = y * cols + x;
+        const tid = d.grid[i];
+        if (!tid) continue;
+        const id = TILE_IDS[tid];
+        const t = TILES[id];
+        if (!t || t.kind === 'dirt') continue;
+        const seen = d.seen ? d.seen[i] : 1;
+        if (HIDDEN.has(t.kind) && !seen) continue;
+        const cx = x * C + C / 2, cy = y * C + C / 2;
+        if (t.kind === 'rock') this.chunkRock(L2, x, y, cx, cy, P, k);
+        else if (t.kind === 'bedrock') this.chunkBedrock(L2, x, y, cx, cy, P, k);
+        else if (t.kind === 'ice') this.chunkIce(L2, t, x, y, P, k);
+        else if (t.kind === 'core') continue;
+        else if (t.kind === 'lava') this.knock(L2, (c) => { c.beginPath(); c.roundRect(x * C + 0.5, y * C + 0.5, C - 1, C - 1, 5); c.fill(); });
+        else if (t.kind === 'gas') {
+          this.knock(L2, (c) => c.fill(blobPath(cx, cy, 8.5, 9, i, 0.12)));
+          D.strokeStyle = rgba(P.dark, 0.7); D.lineWidth = 0.8; D.setLineDash([1.2, 1.6]); D.stroke(blobPath(cx, cy, 8.5, 9, i, 0.12)); D.setLineDash([]);
+        } else this.chunkIcon(L2, t, cx, cy, P, k, i);
+      }
+    }
+
+    // 4) compose: paper, inks multiplied, ink b off register, uneven coverage
+    for (const n of ['a', 'b']) {
+      const c = L2[n];
+      c.setTransform(1, 0, 0, 1, 0, 0);
+      c.globalCompositeOperation = 'destination-out';
+      c.drawImage(noise, n === 'a' ? 0 : -out.width * 0.37, 0, out.width * (n === 'a' ? 1 : 1.6), out.height);
+      c.globalCompositeOperation = 'source-over';
+    }
+    for (const c of Object.values(L2)) c.restore();
+    const oc = out.getContext('2d');
+    oc.setTransform(1, 0, 0, 1, 0, 0);
+    oc.globalCompositeOperation = 'source-over';
+    oc.save();
+    oc.beginPath(); oc.rect(0, clipY, out.width, clipH); oc.clip();
+    oc.clearRect(0, clipY, out.width, clipH);
+    const paperTop = Math.max(0, (groundTop - oy) * k);
+    oc.fillStyle = P.paper;
+    oc.fillRect(0, paperTop, out.width, out.height - paperTop);
+    oc.globalCompositeOperation = 'multiply';
+    oc.drawImage(L.a, 0, 0);
+    oc.drawImage(L.b, MIS[0] * k, MIS[1] * k);
+    oc.drawImage(L.dark, 0, 0);
+    oc.restore();
+  }
+
+  knock(L2, fn) {
+    for (const c of Object.values(L2)) {
+      c.save();
+      c.globalCompositeOperation = 'destination-out';
+      c.fillStyle = '#000';
+      fn(c);
+      c.restore();
+    }
+  }
+
+  chunkRock(L2, x, y, cx, cy, P, k) {
+    const s = x * 13 + y * 7;
+    const rr = 8.4 + hash2(x, y, 90) * 1.4;
+    const shape = blobPath(cx + (hash2(x, y, 91) - 0.5) * 1.2, cy + (hash2(x, y, 92) - 0.5) * 1.2, rr, 6 + Math.floor(hash2(x, y, 93) * 3), s, 0.18);
+    this.knock(L2, (c) => { c.fill(shape); });
+    const ik = this.inkAt(x, y) === 'a' ? 'b' : 'a';
+    const o = ik === 'a' ? 'b' : 'a';
+    const I = L2[ik], O = L2[o], D = L2.dark;
+    I.fillStyle = halftone(I, P[ik], 0.62, k, ANGLE[ik], 2.4); I.fill(shape);
+    O.save(); O.clip(shape);
+    O.fillStyle = halftone(O, P[o], 0.4, k, ANGLE[o], 2.4);
+    O.beginPath(); O.arc(cx + 3, cy + 4, 9, 0, TAU); O.fill();
+    O.restore();
+    // facet highlight left in paper, outline and a crack
+    D.save();
+    D.strokeStyle = rgba(P.dark, 0.95); D.lineWidth = 1.1; D.stroke(shape);
+    D.lineWidth = 0.7; D.beginPath();
+    D.translate(cx, cy); D.rotate(hash2(x, y, 94) * TAU); D.translate(-cx, -cy);
+    D.moveTo(cx - 4 + hash2(x, y, 3) * 3, cy - 6); D.lineTo(cx - 1, cy - 1); D.lineTo(cx + 4, cy + 1 + hash2(x, y, 4) * 3);
+    if (hash2(x, y, 95) < 0.6) { D.moveTo(cx - 1, cy - 1); D.lineTo(cx - 3, cy + 5); }
+    D.stroke();
+    D.restore();
+    const hl = blobPath(cx - 3.5, cy - 3.5, 2.6, 5, s + 1, 0.2);
+    for (const n of ['a', 'b']) { L2[n].save(); L2[n].globalCompositeOperation = 'destination-out'; L2[n].fill(hl); L2[n].restore(); }
+  }
+
+  chunkIce(L2, t, x, y, P, k) {
+    const X = x * C, Y = y * C;
+    const box = new Path2D(); box.roundRect(X + 1, Y + 1, C - 2, C - 2, 3.5);
+    this.knock(L2, (c) => c.fill(box));
+    const ik = t.ink || 'a';
+    const I = L2[ik];
+    I.fillStyle = halftone(I, P[ik], t.shade ?? 0.55, k, ANGLE[ik], 2.2); I.fill(box);
+    const o = ik === 'a' ? 'b' : 'a';
+    L2[o].save(); L2[o].clip(box);
+    L2[o].fillStyle = halftone(L2[o], P[o], 0.3, k, ANGLE[o], 2.2);
+    L2[o].beginPath(); L2[o].moveTo(X + C, Y + 4); L2[o].lineTo(X + C, Y + C); L2[o].lineTo(X + 4, Y + C); L2[o].closePath(); L2[o].fill();
+    L2[o].restore();
+    // glassy streaks knocked back to paper
+    this.knock({ [ik]: I, [o]: L2[o] }, (c) => {
+      c.save(); c.clip(box);
+      c.lineWidth = 1.6; c.strokeStyle = '#000'; c.lineCap = 'round';
+      const h = hash2(x, y, 70) * 4;
+      c.beginPath(); c.moveTo(X + 3 + h, Y + 9); c.lineTo(X + 9 + h, Y + 3); c.moveTo(X + 4 + h, Y + 14); c.lineTo(X + 14 + h, Y + 4); c.stroke();
+      c.restore();
+    });
+    L2.dark.strokeStyle = rgba(P.dark, 0.8); L2.dark.lineWidth = 0.8; L2.dark.stroke(box);
+  }
+
+  chunkBedrock(L2, x, y, cx, cy, P, k) {
+    const X = x * C, Y = y * C;
+    this.knock(L2, (c) => { c.beginPath(); c.roundRect(X + 0.6, Y + 0.6, C - 1.2, C - 1.2, 2.5); c.fill(); });
+    const D = L2.dark;
+    D.fillStyle = rgba(P.dark, 0.88);
+    D.beginPath(); D.roundRect(X + 0.6, Y + 0.6, C - 1.2, C - 1.2, 2.5); D.fill();
+    D.save();
+    D.globalCompositeOperation = 'destination-out';
+    D.fillStyle = hatch(D, '#000', k, 3.2, 0.7, 45);
+    D.beginPath(); D.roundRect(X + 2, Y + 2, C - 4, C - 4, 1.5); D.fill();
+    D.restore();
+    const B = L2.b;
+    B.fillStyle = halftone(B, P.b, 0.5, k, ANGLE.b, 2.4);
+    B.beginPath(); B.roundRect(X + 0.6, Y + 0.6, C - 1.2, C - 1.2, 2.5); B.fill();
+    // rivet marks
+    D.fillStyle = P.dark;
+    for (const [dx, dy] of [[3.5, 3.5], [C - 3.5, 3.5], [3.5, C - 3.5], [C - 3.5, C - 3.5]]) { D.beginPath(); D.arc(X + dx, Y + dy, 1.1, 0, TAU); D.fill(); }
+  }
+
+  chunkIcon(L2, t, cx, cy, P, k, i) {
+    const name = t.icon || ICON.ore;
+    const p = iconPath(name);
+    const size = t.kind === 'ore' ? 16.5 : 16;
+    let main = t.ink || 'a', shadow = 'dark';
+    if (t.kind === 'fuel') { main = 'b'; shadow = 'a'; }
+    if (t.kind === 'crate') { main = 'dark'; shadow = 'a'; }
+    if (t.kind === 'fossil') { main = 'dark'; shadow = 'b'; }
+    if (t.kind === 'artifact') { main = 'a'; shadow = 'b'; }
+    const val = t.value || 0;
+    // paper halo (knock out every ink)
+    this.knock(L2, (c) => withIcon(c, cx, cy, size, 0, false, (s) => {
+      c.lineJoin = 'round'; c.lineWidth = 4.4 / s; c.strokeStyle = '#000'; c.stroke(p); c.fill(p);
+    }));
+    // a small backing disc for valuable finds
+    if (val >= 10 || t.kind === 'artifact') {
+      const c = L2[shadow];
+      c.fillStyle = halftone(c, P[shadow], 0.35, k, ANGLE[shadow], 2.2);
+      c.beginPath(); c.arc(cx, cy, 9.5, 0, TAU); c.fill();
+      this.knock(L2, (cc) => withIcon(cc, cx, cy, size, 0, false, (s) => { cc.lineWidth = 2.2 / s; cc.strokeStyle = '#000'; cc.stroke(p); }));
+    }
+    const S = L2[shadow];
+    withIcon(S, cx + 0.9, cy + 0.9, size, 0, false, () => { S.fillStyle = shadow === 'dark' ? P.dark : P[shadow]; S.fill(p); });
+    const M = L2[main];
+    withIcon(M, cx, cy, size, 0, false, () => { M.fillStyle = main === 'dark' ? P.dark : P[main]; M.fill(p); });
+    void i;
+  }
+
+  // --- live things in cells: gas, lava, core, sparkles, the drill crack ---
+  drawLive(ctx, d, r0, r1) {
+    const P = this.pal, k = this.k, t = this.t;
+    const cols = d.cols;
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    for (let y = Math.max(r0, SURF); y <= r1; y++) {
+      for (let x = 0; x < cols; x++) {
+        const i = y * cols + x;
+        const tid = d.grid[i];
+        if (!tid) continue;
+        const tt = TILES[TILE_IDS[tid]];
+        if (!tt) continue;
+        const seen = d.seen ? d.seen[i] : 1;
+        const cx = x * C + C / 2, cy = y * C + C / 2;
+        if (tt.kind === 'lava' && seen) {
+          const pulse = 0.5 + 0.5 * Math.sin(t * 2.2 + x + y * 1.7);
+          const li = tt.ink || 'a', lo = li === 'a' ? 'b' : 'a';
+          ctx.fillStyle = halftone(ctx, P[li], 0.18 + pulse * 0.12, k, ANGLE[li], 3);
+          ctx.beginPath(); ctx.arc(cx, cy, 16 + pulse * 3, 0, TAU); ctx.fill();
+          ctx.save();
+          ctx.beginPath(); ctx.roundRect(x * C + 0.5, y * C + 0.5, C - 1, C - 1, 5); ctx.clip();
+          ctx.fillStyle = P[li]; ctx.fillRect(x * C, y * C, C, C);
+          ctx.translate(0, -(t * 6) % 6);
+          ctx.fillStyle = halftone(ctx, P[lo], 0.25 + pulse * 0.25, k, ANGLE[lo], 3);
+          ctx.fillRect(x * C, y * C - 6, C, C + 12);
+          ctx.restore();
+          // bubbles: paper
+          ctx.save();
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.fillStyle = rgba(P.paper, 0.9);
+          for (let j = 0; j < 3; j++) {
+            const ph = (t * 0.6 + hash2(x, y, j)) % 1;
+            const bx = x * C + 4 + hash2(x, y, j + 5) * (C - 8);
+            const by = y * C + C - 3 - ph * (C - 6);
+            ctx.beginPath(); ctx.arc(bx, by, 0.8 + ph * 1.6, 0, TAU); ctx.fill();
+          }
+          ctx.restore();
+          ctx.strokeStyle = P.dark; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.roundRect(x * C + 0.5, y * C + 0.5, C - 1, C - 1, 5); ctx.stroke();
+        } else if (tt.kind === 'gas' && seen) {
+          const w = Math.sin(t * 3 + i) * 0.12;
+          ctx.fillStyle = halftone(ctx, P.b, 0.22, k, ANGLE.b, 2.4);
+          ctx.beginPath(); ctx.arc(cx, cy, 7.5 + Math.sin(t * 2 + i) * 0.8, 0, TAU); ctx.fill();
+          drawIconPrint(ctx, tt.icon || ICON.gas, cx + Math.sin(t * 2.3 + i) * 0.6, cy + Math.cos(t * 1.9 + i) * 0.6, 13, { main: P.b, shadow: P.dark, off: [0.7, 0.7], rot: w });
+        } else if ((tt.kind === 'ore' || tt.kind === 'artifact') && seen) {
+          const ph = (t * 0.5 + hash2(x, y, 77)) % 1;
+          const big = tt.kind === 'artifact' || (tt.value || 0) >= 10;
+          if (ph < (big ? 0.25 : 0.1)) {
+            const s = Math.sin((ph / (big ? 0.25 : 0.1)) * Math.PI) * (big ? 3.4 : 2.4);
+            ctx.save(); ctx.globalCompositeOperation = 'source-over'; ctx.fillStyle = P.paper;
+            star(ctx, cx + 4 + hash2(x, y, 78) * 3, cy - 5, s + 0.8);
+            ctx.restore();
+            ctx.fillStyle = P.dark; star(ctx, cx + 4 + hash2(x, y, 78) * 3, cy - 5, s * 0.55);
+          }
+          if (tt.kind === 'artifact') {
+            ctx.save(); ctx.translate(cx, cy); ctx.rotate(t * 0.6);
+            ctx.fillStyle = halftone(ctx, P.a, 0.3, k, ANGLE.a, 2.4);
+            for (let j = 0; j < 6; j++) { ctx.rotate(TAU / 6); ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(18, -3); ctx.lineTo(18, 3); ctx.closePath(); ctx.fill(); }
+            ctx.restore();
+          }
+        }
+      }
+    }
+    ctx.restore();
+    if (this.core && this.core.y1 >= r0 - 4 && this.core.y0 <= r1 + 4) this.drawCore(ctx, d);
+    // crack overlay on the cell being drilled
+    const dr = d.pod?.drilling;
+    if (dr) {
+      const tt = tileOf(d.grid[dr.y * cols + dr.x]);
+      if (tt && tt.kind !== 'core') {
+        const prog = clamp(dr.total ? dr.t / dr.total : 0, 0, 1);
+        this.drawCrack(ctx, dr.x, dr.y, prog, d.pod);
+      }
+    }
+  }
+
+  drawCrack(ctx, x, y, prog, pod) {
+    const P = this.pal;
+    const X = x * C, Y = y * C;
+    // entry point: the edge facing the pod
+    const ex = X + C / 2 + clamp(pod.x - x, -1, 1) * C / 2;
+    const ey = Y + C / 2 + clamp(pod.y - y, -1, 1) * C / 2;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(X, Y, C, C); ctx.clip();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = halftone(ctx, P.dark, prog * 0.35, this.k, ANGLE.dark, 2.4);
+    ctx.fillRect(X, Y, C, C);
+    ctx.strokeStyle = P.dark; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    const n = 6;
+    for (let j = 0; j < n; j++) {
+      const show = clamp(prog * n * 1.3 - j * 0.9, 0, 1);
+      if (show <= 0) continue;
+      ctx.lineWidth = 1.3 - j * 0.12;
+      ctx.beginPath();
+      let px = ex, py = ey;
+      ctx.moveTo(px, py);
+      const a0 = Math.atan2(Y + C / 2 - ey, X + C / 2 - ex) + (hash2(x, y, j) - 0.5) * 2.4;
+      const segs = 4;
+      for (let s = 0; s < segs * show; s++) {
+        const a = a0 + (hash2(x * 5 + s, y, j + 9) - 0.5) * 1.2;
+        const l = 3 + hash2(x, y * 3 + s, j) * 3;
+        px += Math.cos(a) * l; py += Math.sin(a) * l;
+        ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  drawCore(ctx, d) {
+    const P = this.pal, k = this.k, c = this.core;
+    const meta = this.game?.meta;
+    const pl = this.planet();
+    const pi = d.planet ?? meta?.planet ?? 0;
+    const max = pl.core?.hp || 1;
+    const hp = meta?.coreHp?.[pi] ?? max;
+    const cracked = meta?.cracked?.[pi] || hp <= 0;
+    const dmg = cracked ? 1 : clamp(1 - hp / max, 0, 1);
+    const t = this.t;
+    const R = Math.min(Math.max(c.w, c.h) * 0.42, c.h * 0.5 + 18);
+    const pulse = 0.5 + 0.5 * Math.sin(t * (2 + dmg * 4));
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    // halftone glow rings radiating out
+    for (let i = 3; i >= 1; i--) {
+      ctx.fillStyle = halftone(ctx, i % 2 ? P.a : P.b, 0.12 + (3 - i) * 0.08 + pulse * 0.06, k, i % 2 ? ANGLE.a : ANGLE.b, 3);
+      ctx.beginPath(); ctx.ellipse(c.cx, c.cy, R + i * 12 + pulse * 3, (R + i * 12) * 0.82 + pulse * 3, 0, 0, TAU); ctx.fill();
+    }
+    ctx.restore();
+    // a dark socket the core sits in
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = halftone(ctx, P.dark, 0.55, k, ANGLE.dark, 2.4);
+    ctx.beginPath(); ctx.arc(c.cx, c.cy, R + 5, 0, TAU); ctx.fill();
+    ctx.restore();
+    // the core sphere
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = P.paper;
+    ctx.beginPath(); ctx.arc(c.cx, c.cy, R * 0.95 + 1.5, 0, TAU); ctx.fill();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = P.a;
+    ctx.beginPath(); ctx.arc(c.cx, c.cy, R * 0.95, 0, TAU); ctx.fill();
+    ctx.save();
+    ctx.beginPath(); ctx.arc(c.cx, c.cy, R * 0.95, 0, TAU); ctx.clip();
+    ctx.fillStyle = halftone(ctx, P.b, 0.75, k, ANGLE.b, 3);
+    ctx.beginPath(); ctx.arc(c.cx + R * 0.45, c.cy + R * 0.4, R * 0.95, 0, TAU); ctx.fill();
+    ctx.fillStyle = halftone(ctx, P.b, 0.3, k, ANGLE.b, 3);
+    ctx.beginPath(); ctx.arc(c.cx + R * 0.25, c.cy + R * 0.2, R * 0.95, 0, TAU); ctx.fill();
+    ctx.restore();
+    // concentric strata on the sphere
+    ctx.strokeStyle = rgba(P.dark, 0.5); ctx.lineWidth = 0.8;
+    for (let i = 1; i <= 3; i++) { ctx.beginPath(); ctx.arc(c.cx, c.cy, R * 0.95 * (i / 4) + pulse * 0.6, 0, TAU); ctx.stroke(); }
+    // white-hot heart
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = P.paper;
+    const hr = R * (0.3 + 0.05 * pulse + dmg * 0.12);
+    ctx.fill(blobPath(c.cx - R * 0.12, c.cy - R * 0.12, hr, 9, 3, 0.12));
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = halftone(ctx, P.a, 0.25, k, ANGLE.a, 2.2);
+    ctx.fill(blobPath(c.cx - R * 0.12, c.cy - R * 0.12, hr, 9, 3, 0.12));
+    ctx.restore();
+    // cracks: glowing paper fissures
+    const n = Math.round(dmg * c.cracks.length);
+    ctx.save();
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    for (let j = 0; j < c.cracks.length; j++) {
+      const part = clamp(dmg * c.cracks.length - j, 0, 1);
+      if (part <= 0) break;
+      const cr = c.cracks[j];
+      const m = Math.max(2, Math.ceil(cr.length * part));
+      const path = new Path2D();
+      for (let s = 0; s < m; s++) {
+        const [u, v] = cr[s];
+        const px = c.cx + u * R * 1.05, py = c.cy + v * R * 1.05;
+        if (s === 0) path.moveTo(px, py); else path.lineTo(px, py);
+      }
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.strokeStyle = P.dark; ctx.lineWidth = 3.2; ctx.stroke(path);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.strokeStyle = mixHex(P.paper, '#ffffff', 0.5); ctx.lineWidth = 1.2 + pulse * 0.5; ctx.stroke(path);
+    }
+    void n;
+    ctx.restore();
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.strokeStyle = P.dark; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.arc(c.cx, c.cy, R * 0.95, 0, TAU); ctx.stroke();
+    ctx.restore();
+    // HP label
+    if (!cracked) {
+      const label = `CORE ${Math.max(0, Math.ceil(hp))}/${Math.ceil(max)}`;
+      ctx.save();
+      ctx.font = `700 7px ${FONT_MONO}`;
+      ctx.textAlign = 'center';
+      const w = ctx.measureText(label).width + 8;
+      ctx.fillStyle = P.paper;
+      const lx = c.cx + R + 8 + w / 2, ly = c.cy - R * 0.55;
+      ctx.fillRect(lx - w / 2, ly - 5, w, 10);
+      ctx.strokeStyle = P.dark; ctx.lineWidth = 1; ctx.strokeRect(lx - w / 2, ly - 5, w, 10);
+      ctx.fillStyle = P.dark; ctx.fillText(label, lx, ly + 2.5);
+      ctx.restore();
+    }
+  }
+
+  drawDepthMarks(ctx, d, r0, r1) {
+    const P = this.pal;
+    ctx.save();
+    ctx.font = `700 7px ${FONT_MONO}`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    const step = Math.max(1, Math.round(10 / MPR));
+    for (let y = Math.max(SURF + step, Math.ceil(r0 / step) * step); y <= r1; y++) {
+      if ((y - SURF) % step) continue;
+      const Y = y * C;
+      const label = `${(y - SURF) * MPR}m`;
+      const w = ctx.measureText(label).width + 6;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = rgba(P.paper, 0.92);
+      ctx.beginPath(); ctx.roundRect(VIEW_W - w - 8, Y - 5, w, 10, 2); ctx.fill();
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = P.dark;
+      ctx.fillRect(VIEW_W - 7, Y - 0.6, 7, 1.2);
+      ctx.fillText(label, VIEW_W - 11, Y + 0.5);
+    }
+    ctx.restore();
+  }
+
+  drawCable(ctx, d) {
+    const P = this.pal;
+    const pod = d.pod;
+    const pts = [[this.startX * C + C / 2 + 1, SURF * C - 40]];
+    for (const p of this.trail) pts.push([p.x * C + C / 2, p.y * C + C / 2]);
+    pts[pts.length - 1] = [(pod.fx ?? pod.x) * C + C / 2, (pod.fy ?? pod.y) * C + C / 2 - 6];
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    ctx.strokeStyle = rgba(P.paper, 0.7); ctx.lineWidth = 2.4;
+    const path = new Path2D();
+    pts.forEach(([x, y], i) => (i ? path.lineTo(x, y) : path.moveTo(x, y)));
+    ctx.stroke(path);
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.strokeStyle = P.dark; ctx.lineWidth = 0.9;
+    ctx.setLineDash([2.2, 1.2]);
+    ctx.stroke(path);
+    ctx.restore();
+  }
+
+  drawCritters(ctx, d) {
+    const P = this.pal;
+    const pod = d.pod;
+    const px = pod.fx ?? pod.x, py = pod.fy ?? pod.y;
+    for (const cr of d.critters || []) {
+      const x = cr.fx ?? cr.x, y = cr.fy ?? cr.y;
+      const i = Math.round(cr.y) * d.cols + Math.round(cr.x);
+      if (d.seen && !d.seen[i]) continue;
+      const def = DATA.CRITTERS?.[cr.type] || {};
+      const icon = def.icon || ICON.worm;
+      const facing = DATA.FACING?.[icon] || 'left';
+      const dx = px - x, dy = py - y;
+      const want = Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : (dy < 0 ? 'up' : 'down');
+      let rot = 0, flip = false;
+      if ((facing === 'left' || facing === 'right')) {
+        if (want === 'left' || want === 'right') flip = DATA.mustFlip ? DATA.mustFlip(facing, want) : facing !== want;
+        else rot = DATA.turnAngle ? DATA.turnAngle(facing, want) : 0;
+      } else if (facing === 'up' || facing === 'down') rot = DATA.turnAngle ? DATA.turnAngle(facing, want) : 0;
+      const wig = Math.sin(this.t * 10 + cr.id * 3) * 0.08;
+      const cx = x * C + C / 2, cy = y * C + C / 2;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(1 + wig, 1 - wig);
+      drawIconPrint(ctx, icon, 0, 0, 18, { paper: P.paper, main: P.a, shadow: P.dark, halo: 1.3, off: [1, 1], rot, flip });
+      ctx.restore();
+    }
+  }
+
+  drawPod(ctx, d) {
+    const pod = d.pod;
+    const P = this.pal;
+    const POD = DATA.POD || {};
+    let x = (pod.fx ?? pod.x) * C + C / 2, y = (pod.fy ?? pod.y) * C + C / 2;
+    const drilling = !!pod.drilling;
+    if (drilling || this.vib > 0) { x += (Math.random() - 0.5) * 1.1; y += (Math.random() - 0.5) * 1.1; }
+    const dir = pod.dir || 'down';
+    if (POD.draw === 'icon' && POD.icon) {
+      const rot = DATA.turnAngle ? DATA.turnAngle(POD.facing || 'down', dir) : 0;
+      drawIconPrint(ctx, POD.icon, x, y, 20, { paper: P.paper, main: P.b, shadow: P.a, halo: 1.5, rot });
+      return;
+    }
+    const ANG = { down: 0, left: Math.PI / 2, up: Math.PI, right: -Math.PI / 2 };
+    // headlight beam ahead (paper light on the dark wall)
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(ANG[dir] ?? 0);
+    if (y > SURF * C) {
+      const gr = ctx.createLinearGradient(0, 8, 0, 44);
+      gr.addColorStop(0, rgba(P.paper, 0.4)); gr.addColorStop(1, rgba(P.paper, 0));
+      ctx.fillStyle = gr;
+      ctx.beginPath(); ctx.moveTo(-5, 8); ctx.lineTo(5, 8); ctx.lineTo(15, 44); ctx.lineTo(-15, 44); ctx.closePath(); ctx.fill();
+    }
+    const tilt = pod.falling ? Math.sin(this.t * 20) * 0.05 : 0;
+    ctx.rotate(tilt);
+    ctx.scale(1.18, 1.18);
+    drawPodShape(ctx, P, this.k, this.t, drilling);
+    ctx.restore();
+  }
+
+  drawParticles(ctx) {
+    const P = this.pal, k = this.k;
+    ctx.save();
+    for (const p of this.particles) {
+      const u = clamp(p.life / p.max, 0, 1);
+      if (p.k === 'chip') {
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.globalAlpha = Math.min(1, u * 2.5);
+        ctx.fillStyle = p.color;
+        ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r);
+        ctx.beginPath(); ctx.moveTo(-p.s, -p.s * 0.6); ctx.lineTo(p.s, -p.s * 0.8); ctx.lineTo(p.s * 0.4, p.s * 0.9); ctx.closePath(); ctx.fill();
+        ctx.restore();
+      } else if (p.k === 'spark') {
+        ctx.globalCompositeOperation = p.color === P.paper ? 'source-over' : 'multiply';
+        ctx.globalAlpha = Math.min(1, u * 2);
+        ctx.strokeStyle = p.color; ctx.lineWidth = 1; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 0.04, p.y - p.vy * 0.04); ctx.stroke();
+      } else if (p.k === 'puff') {
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = halftone(ctx, p.color, 0.5 * u, k, ANGLE.b, 2.4);
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill();
+      } else if (p.k === 'ring') {
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = halftone(ctx, p.color, clamp(u * 1.1, 0.1, 1), k, ANGLE.a, 2.2);
+        ctx.lineWidth = p.w * (0.4 + u);
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  drawPickups(ctx) {
+    const P = this.pal;
+    const tx = VIEW_W - 22, ty = 14;
+    for (const p of this.pickups) {
+      const u = clamp(p.t / p.dur, 0, 1);
+      const e = u * u * (3 - 2 * u);
+      const mx = (p.x + tx) / 2 + p.bend, my = Math.min(p.y, ty) - 40;
+      const x = (1 - e) * (1 - e) * p.x + 2 * (1 - e) * e * mx + e * e * tx;
+      const y = (1 - e) * (1 - e) * p.y + 2 * (1 - e) * e * my + e * e * ty;
+      const s = 12 * (1 - u * 0.45);
+      drawIconPrint(ctx, p.icon, x, y, s, { paper: P.paper, main: p.color, shadow: P.dark, halo: 1, rot: u * 3 });
+    }
+  }
+
+  drawEffects(ctx) {
+    const P = this.pal;
+    if (this.hurt > 0) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = halftone(ctx, P.a, clamp(this.hurt * 0.7, 0, 1), this.k, ANGLE.a, 3);
+      ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+      ctx.globalAlpha = this.hurt * 0.35;
+      ctx.fillStyle = P.a; ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+      ctx.restore();
+    }
+    if (this.white > 0) {
+      ctx.save();
+      ctx.globalAlpha = clamp(this.white, 0, 1) * 0.85;
+      ctx.fillStyle = P.paper; ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+      ctx.restore();
+    }
+  }
+
+  // ===== BASE (idle view behind the upgrade panel) =====
+  drawBase(ctx) {
+    const P = this.pal;
+    const meta = this.game?.meta;
+    const pi = meta?.planet ?? 0;
+    const best = meta?.bestDepth?.[pi] || 0;
+    const cracked = !!meta?.cracked?.[pi];
+    const key = `base|${pi}|${best}|${cracked}|${this.k}`;
+    if (this.caches.baseKey !== key) { this.caches.base = this.paintBase(best, cracked); this.caches.baseKey = key; }
+    ctx.drawImage(this.caches.base, 0, 0, VIEW_W, VIEW_H);
+    const t = this.t;
+    // core pulse at the bottom
+    const pl = this.planet();
+    const max = pl.core?.hp || 1;
+    const hp = meta?.coreHp?.[pi] ?? max;
+    const dmg = cracked ? 1 : clamp(1 - hp / max, 0, 1);
+    const pulse = 0.5 + 0.5 * Math.sin(t * 2.2);
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = halftone(ctx, P.a, 0.12 + pulse * 0.12, this.k, ANGLE.a, 3);
+    ctx.beginPath(); ctx.arc(BASE.coreX, BASE.coreY, BASE.coreR + 14 + pulse * 5, Math.PI, TAU); ctx.fill();
+    ctx.restore();
+    void dmg;
+    // smoke from the rig
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    for (let i = 0; i < 5; i++) {
+      const ph = (t * 0.25 + i / 5) % 1;
+      ctx.fillStyle = halftone(ctx, P.dark, 0.35 * (1 - ph), this.k, ANGLE.dark, 2.4);
+      ctx.beginPath(); ctx.arc(BASE.rigX + 14 + ph * 22, BASE.ground - 46 - ph * 30, 2 + ph * 6, 0, TAU); ctx.fill();
+    }
+    ctx.restore();
+    // drones
+    const stats = this.safeStats();
+    const n = clamp(Math.round(stats?.drones ?? meta?.upgrades?.drones ?? 0), 0, 10);
+    this.droneSpots = [];
+    for (let i = 0; i < n; i++) {
+      const ph = (t * (0.05 + (i % 3) * 0.012) + i / Math.max(1, n)) % 1;
+      const a = ph * TAU;
+      const x = BASE.rigX + Math.cos(a) * (130 + (i % 4) * 22);
+      const y = 62 + Math.sin(a * 2) * 12 - (i % 3) * 9 + Math.sin(t * 3 + i) * 1.5;
+      const vx = -Math.sin(a);
+      const tilt = vx * 0.18;
+      // tether a little cargo crate when flying toward the rig
+      if (Math.cos(a) * vx < 0) {
+        ctx.save(); ctx.globalCompositeOperation = 'multiply'; ctx.strokeStyle = P.dark; ctx.lineWidth = 0.6;
+        ctx.beginPath(); ctx.moveTo(x, y + 4); ctx.lineTo(x, y + 9); ctx.stroke();
+        ctx.fillStyle = P.a; ctx.fillRect(x - 2.5, y + 9, 5, 4); ctx.restore();
+      }
+      drawIconPrint(ctx, ICON.drone, x, y, 17, { paper: P.paper, main: P.b, shadow: P.dark, halo: 1.2, rot: tilt });
+      this.droneSpots.push([x, y]);
+    }
+    // beacon
+    if (Math.sin(t * 4) > 0) {
+      ctx.save(); ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = P.a; ctx.beginPath(); ctx.arc(BASE.rigX + 1, BASE.ground - 46, 1.8, 0, TAU); ctx.fill();
+      ctx.fillStyle = halftone(ctx, P.a, 0.4, this.k, ANGLE.a, 2);
+      ctx.beginPath(); ctx.arc(BASE.rigX + 1, BASE.ground - 46, 6, 0, TAU); ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  safeStats() {
+    try { return typeof this.game?.stats === 'function' ? this.game.stats() : null; } catch { return null; }
+  }
+
+  paintBase(best, cracked) {
+    const k = this.k, P = this.pal;
+    const pl = this.planet();
+    const cv = makeCanvas(VIEW_W * k, VIEW_H * k);
+    const c = cv.getContext('2d');
+    c.setTransform(k, 0, 0, k, 0, 0);
+    c.fillStyle = P.paper; c.fillRect(0, 0, VIEW_W, VIEW_H);
+    const G = BASE.ground;
+    c.globalCompositeOperation = 'multiply';
+    // sky: banded halftone
+    const steps = 8;
+    for (let i = 0; i < steps; i++) {
+      c.fillStyle = halftone(c, P.b, 0.36 - i * 0.045, k, ANGLE.b, 3);
+      c.fillRect(0, (i / steps) * G, VIEW_W, G / steps + 0.5);
+    }
+    // a big ringed sibling world
+    const mx = 92, my = 46, mr = 30;
+    c.fillStyle = P.a; c.beginPath(); c.arc(mx, my, mr, 0, TAU); c.fill();
+    c.save(); c.beginPath(); c.arc(mx, my, mr, 0, TAU); c.clip();
+    c.fillStyle = halftone(c, P.b, 0.7, k, ANGLE.b, 3);
+    c.beginPath(); c.arc(mx + 16, my + 12, mr, 0, TAU); c.fill();
+    c.strokeStyle = rgba(P.dark, 0.35); c.lineWidth = 2;
+    for (let i = -2; i <= 2; i++) { c.beginPath(); c.moveTo(mx - mr, my + i * 9 + 4); c.quadraticCurveTo(mx, my + i * 9 - 2, mx + mr, my + i * 9 + 6); c.stroke(); }
+    c.restore();
+    c.save(); c.translate(mx, my); c.rotate(-0.35);
+    c.globalCompositeOperation = 'source-over';
+    c.strokeStyle = P.paper; c.lineWidth = 5;
+    c.beginPath(); c.ellipse(0, 0, mr * 1.7, mr * 0.42, 0, Math.PI * 0.02, Math.PI * 0.98); c.stroke();
+    c.globalCompositeOperation = 'multiply';
+    c.strokeStyle = P.dark; c.lineWidth = 1.6;
+    c.beginPath(); c.ellipse(0, 0, mr * 1.7, mr * 0.42, 0, Math.PI * 0.02, Math.PI * 0.98); c.stroke();
+    c.strokeStyle = halftone(c, P.a, 0.8, k, ANGLE.a, 2.2); c.lineWidth = 3;
+    c.beginPath(); c.ellipse(0, 0, mr * 1.55, mr * 0.36, 0, Math.PI * 0.02, Math.PI * 0.98); c.stroke();
+    c.restore();
+    // stars
+    c.globalCompositeOperation = 'source-over';
+    c.fillStyle = P.paper;
+    for (let i = 0; i < 34; i++) {
+      const sx = hash2(i, 4, 8) * VIEW_W, sy = hash2(i, 5, 8) * G * 0.6;
+      if (Math.hypot(sx - mx, sy - my) < mr + 6) continue;
+      star(c, sx, sy, 0.7 + hash2(i, 6, 8) * 1.8);
+    }
+    c.globalCompositeOperation = 'multiply';
+    // ridges
+    ridge(c, G + 1, G - 30, 18, 11, halftone(c, P.b, 0.55, k, ANGLE.b, 3), 22);
+    ridge(c, G + 1, G - 16, 10, 23, halftone(c, P.a, 0.5, k, ANGLE.a, 3), 14);
+    // cross-section of the ground: bands
+    const bands = pl.bands || [];
+    const depth = pl.depth || 120;
+    const bottom = BASE.coreY - BASE.coreR - 6;
+    const yOf = (row) => G + (row / depth) * (bottom - G);
+    const tops = [];
+    bands.forEach((b, i) => {
+      const t = TILES[b.dirt] || { ink: 'a', shade: 0.25 };
+      const ik = t.ink || 'a', o = ik === 'a' ? 'b' : 'a';
+      const y0 = yOf(b.from), y1 = i === bands.length - 1 ? VIEW_H : yOf(b.to);
+      const top = new Path2D();
+      for (let x = 0; x <= VIEW_W; x += 4) {
+        const yy = y0 + (i ? Math.sin(x * 0.05 + i * 2) * 2.5 + Math.sin(x * 0.17 + i) * 1 : 0);
+        if (x === 0) top.moveTo(x, yy); else top.lineTo(x, yy);
+      }
+      const area = new Path2D(top); area.lineTo(VIEW_W, y1 + 4); area.lineTo(0, y1 + 4); area.closePath();
+      c.fillStyle = halftone(c, P[ik], Math.min(0.85, (t.shade ?? 0.25) + 0.12), k, ANGLE[ik], 2.6);
+      c.fill(area);
+      c.fillStyle = halftone(c, P[o], 0.08 + i * 0.07, k, ANGLE[o], 2.6);
+      c.fill(area);
+      tops.push([top, b, y0]);
+    });
+    // pebbles across the section
+    for (let i = 0; i < 160; i++) {
+      const px = hash2(i, 1, 99) * VIEW_W, py = G + 4 + hash2(i, 2, 99) * (VIEW_H - G);
+      c.fillStyle = hash2(i, 3, 99) < 0.5 ? rgba(P.dark, 0.7) : P[hash2(i, 4, 99) < 0.5 ? 'a' : 'b'];
+      c.fill(blobPath(px, py, 0.6 + hash2(i, 5, 99) * 1.8, 5, i, 0.3));
+    }
+    for (const [top, , y0] of tops) {
+      c.strokeStyle = rgba(P.dark, y0 === G ? 1 : 0.8); c.lineWidth = y0 === G ? 1.4 : 1;
+      c.stroke(top);
+    }
+    // side tunnels and the deepest shaft
+    const sx = BASE.rigX;
+    const bestRow = clamp((best || 0) / MPR, 0, depth);
+    const shaftBot = best > 0 ? yOf(bestRow) : G + 4;
+    const tunnel = new Path2D();
+    tunnel.roundRect(sx - 4, G - 2, 8, shaftBot - G + 6, [0, 0, 4, 4]);
+    for (let i = 0; i < 7; i++) {
+      const ty = G + 10 + hash2(i, 7, 31) * (shaftBot - G - 10);
+      if (ty > shaftBot - 4 || shaftBot - G < 20) continue;
+      const len = 12 + hash2(i, 8, 31) * 40, dirn = hash2(i, 9, 31) < 0.5 ? -1 : 1;
+      tunnel.roundRect(dirn > 0 ? sx : sx - len, ty - 2.5, len, 5, 2.5);
+    }
+    c.globalCompositeOperation = 'source-over';
+    c.fillStyle = P.paper; c.fill(tunnel);
+    c.globalCompositeOperation = 'multiply';
+    c.fillStyle = halftone(c, P.b, 0.75, k, ANGLE.b, 2.2); c.fill(tunnel);
+    c.fillStyle = halftone(c, P.dark, 0.6, k, ANGLE.dark, 2.2); c.fill(tunnel);
+    c.strokeStyle = P.dark; c.lineWidth = 1; c.stroke(tunnel);
+    // core at the bottom
+    const cr = BASE.coreR, ccx = BASE.coreX, ccy = BASE.coreY;
+    c.globalCompositeOperation = 'source-over';
+    c.fillStyle = P.paper; c.beginPath(); c.arc(ccx, ccy, cr + 3, 0, TAU); c.fill();
+    c.globalCompositeOperation = 'multiply';
+    c.fillStyle = P.a; c.beginPath(); c.arc(ccx, ccy, cr, 0, TAU); c.fill();
+    c.save(); c.beginPath(); c.arc(ccx, ccy, cr, 0, TAU); c.clip();
+    c.fillStyle = halftone(c, P.b, 0.7, k, ANGLE.b, 3); c.beginPath(); c.arc(ccx + cr * 0.4, ccy + cr * 0.5, cr, 0, TAU); c.fill();
+    c.restore();
+    c.strokeStyle = P.dark; c.lineWidth = 1.4; c.beginPath(); c.arc(ccx, ccy, cr, 0, TAU); c.stroke();
+    c.strokeStyle = rgba(P.dark, 0.5); c.lineWidth = 0.8;
+    for (let i = 1; i <= 3; i++) { c.beginPath(); c.arc(ccx, ccy, cr * i / 4, 0, TAU); c.stroke(); }
+    if (cracked) {
+      const cracks = makeCracks(3);
+      for (const crk of cracks) {
+        const p = new Path2D();
+        crk.forEach(([u, v], i) => (i ? p.lineTo(ccx + u * cr, ccy + v * cr) : p.moveTo(ccx + u * cr, ccy + v * cr)));
+        c.globalCompositeOperation = 'multiply'; c.strokeStyle = P.dark; c.lineWidth = 3; c.stroke(p);
+        c.globalCompositeOperation = 'source-over'; c.strokeStyle = P.paper; c.lineWidth = 1.2; c.stroke(p);
+      }
+    }
+    // labels: band names on paper tags, best depth marker
+    c.globalCompositeOperation = 'source-over';
+    c.font = `700 7px ${FONT_MONO}`;
+    c.textBaseline = 'middle';
+    tops.forEach(([, b, y0], i) => {
+      const y1 = i === tops.length - 1 ? bottom : tops[i + 1][2];
+      const ly = (y0 + y1) / 2;
+      const label = (b.name || '').toUpperCase();
+      const w = c.measureText(label).width + 8;
+      c.fillStyle = P.paper; c.fillRect(8, ly - 5.5, w, 11);
+      c.strokeStyle = P.dark; c.lineWidth = 1; c.strokeRect(8, ly - 5.5, w, 11);
+      c.fillStyle = P.dark; c.fillText(label, 12, ly + 0.5);
+      if (b.from) {
+        const dl = `${b.from * MPR} m`;
+        const dw = c.measureText(dl).width + 6;
+        c.fillStyle = P.dark; c.fillRect(VIEW_W - dw - 6, y0 - 5, dw, 10);
+        c.fillStyle = P.paper; c.fillText(dl, VIEW_W - dw - 3, y0 + 0.5);
+      }
+    });
+    if (best > 0) {
+      const label = `BEST ${Math.round(best)} m`;
+      const w = c.measureText(label).width + 10;
+      const lx = sx + 26, ly = shaftBot;
+      c.strokeStyle = P.dark; c.lineWidth = 1; c.setLineDash([2, 1.5]);
+      c.beginPath(); c.moveTo(sx + 5, ly); c.lineTo(lx, ly); c.stroke(); c.setLineDash([]);
+      c.fillStyle = P.dark; c.fillRect(lx, ly - 6, w, 12);
+      c.fillStyle = P.paper; c.fillText(label, lx + 5, ly + 0.5);
+    }
+    // buildings on the surface
+    drawIconPrint(c, ICON.dome, BASE.rigX - 70, G - 18, 40, { paper: P.paper, main: P.b, shadow: P.a, halo: 1.4, off: [1.2, 0.9] });
+    drawIconPrint(c, ICON.dish, BASE.rigX - 112, G - 11, 22, { paper: P.paper, main: P.dark, shadow: P.a, halo: 1.2 });
+    drawIconPrint(c, ICON.tank, BASE.rigX + 46, G - 8, 17, { paper: P.paper, main: P.a, shadow: P.b, halo: 1.2 });
+    drawIconPrint(c, ICON.tank, BASE.rigX + 62, G - 7, 14, { paper: P.paper, main: P.b, shadow: P.a, halo: 1.2 });
+    drawIconPrint(c, ICON.rig, BASE.rigX, G - 24, 50, { paper: P.paper, main: P.dark, shadow: P.a, halo: 1.3, off: [1.3, 0.7] });
+    // drone pad
+    c.globalCompositeOperation = 'multiply';
+    c.fillStyle = P.dark; c.fillRect(BASE.rigX + 84, G - 3, 30, 3);
+    c.fillStyle = halftone(c, P.a, 0.6, k, ANGLE.a, 2); c.fillRect(BASE.rigX + 86, G - 6, 26, 3);
     return cv;
   }
 }
+
+// Base layout constants (logical px)
+const BASE = { ground: 112, rigX: 250, coreX: 250, coreY: 286, coreR: 44 };
+
+// A blocky ridge silhouette filled with `fill` from `base` up.
+function ridge(c, base, top, amp, seed, fill, step = 16) {
+  c.fillStyle = fill;
+  c.beginPath();
+  c.moveTo(0, base);
+  for (let x = 0; x <= VIEW_W + step; x += step) {
+    const h = top - hash2(Math.floor(x / step), seed, 1) * amp;
+    c.lineTo(x, h);
+  }
+  c.lineTo(VIEW_W, base); c.closePath(); c.fill();
+}
+
+function star(c, x, y, r) {
+  c.beginPath();
+  c.moveTo(x, y - r);
+  c.quadraticCurveTo(x, y, x + r, y);
+  c.quadraticCurveTo(x, y, x, y + r);
+  c.quadraticCurveTo(x, y, x - r, y);
+  c.quadraticCurveTo(x, y, x, y - r);
+  c.fill();
+}
+
+// Jagged crack polylines from the centre outward on a unit circle.
+function makeCracks(seed) {
+  const out = [];
+  const n = 9;
+  for (let j = 0; j < n; j++) {
+    let a = (j / n) * TAU + hash2(j, seed, 1) * 0.5;
+    let r = 0.05 + hash2(j, seed, 2) * 0.15;
+    const pts = [[Math.cos(a) * r, Math.sin(a) * r]];
+    while (r < 0.98) {
+      r += 0.12 + hash2(j, pts.length, seed) * 0.12;
+      a += (hash2(pts.length, j, seed + 3) - 0.5) * 0.6;
+      pts.push([Math.cos(a) * Math.min(r, 1), Math.sin(a) * Math.min(r, 1)]);
+    }
+    out.push(pts);
+  }
+  return out;
+}
+
+// The drill pod, drawn in local space with the drill pointing down (+y). About 22 px tall.
+export function drawPodShape(ctx, P, k, t, drilling) {
+  const body = new Path2D(); body.roundRect(-8, -11, 16, 14, 5);
+  const cone = new Path2D(); cone.moveTo(-6.5, 2); cone.lineTo(6.5, 2); cone.lineTo(0.5, 12.5); cone.lineTo(-0.5, 12.5); cone.closePath();
+  const treads = new Path2D(); treads.roundRect(-10.5, -9, 3.5, 12, 1.5); treads.roundRect(7, -9, 3.5, 12, 1.5);
+  // paper knockout
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = P.paper; ctx.strokeStyle = P.paper; ctx.lineWidth = 3; ctx.lineJoin = 'round';
+  for (const p of [body, cone, treads]) { ctx.stroke(p); ctx.fill(p); }
+  ctx.globalCompositeOperation = 'multiply';
+  // treads
+  ctx.fillStyle = P.dark; ctx.fill(treads);
+  ctx.fillStyle = P.paper;
+  ctx.globalCompositeOperation = 'source-over';
+  const tr = drilling ? (t * 30) % 3 : 0;
+  for (let i = -9 + tr; i < 3; i += 3) { ctx.fillRect(-10, i, 2.5, 0.8); ctx.fillRect(7.5, i, 2.5, 0.8); }
+  ctx.globalCompositeOperation = 'multiply';
+  // body: ink b, shaded with ink a dots, ink a stripe off register
+  ctx.fillStyle = P.b; ctx.fill(body);
+  ctx.save(); ctx.clip(body);
+  ctx.fillStyle = halftone(ctx, P.a, 0.55, k, ANGLE.a, 2);
+  ctx.fillRect(1.5, -12, 9, 16);
+  ctx.fillStyle = P.a; ctx.fillRect(-9, -2.2 + 0.6, 18, 2.4);
+  ctx.restore();
+  ctx.strokeStyle = P.dark; ctx.lineWidth = 0.9; ctx.stroke(body);
+  // window
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = P.paper; ctx.beginPath(); ctx.arc(-1, -5.5, 3.6, 0, TAU); ctx.fill();
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.fillStyle = halftone(ctx, P.b, 0.4, k, ANGLE.b, 1.6); ctx.beginPath(); ctx.arc(-0.2, -4.7, 3.2, 0, TAU); ctx.fill();
+  ctx.strokeStyle = P.dark; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(-1, -5.5, 3.6, 0, TAU); ctx.stroke();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = P.paper; ctx.beginPath(); ctx.arc(-2.2, -6.8, 1, 0, TAU); ctx.fill();
+  // antenna
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.strokeStyle = P.dark; ctx.lineWidth = 0.8;
+  ctx.beginPath(); ctx.moveTo(4, -11); ctx.lineTo(5.5, -14.5); ctx.stroke();
+  ctx.fillStyle = P.a; ctx.beginPath(); ctx.arc(5.5, -14.8, 1.1, 0, TAU); ctx.fill();
+  // drill cone with spinning grooves
+  ctx.fillStyle = P.a; ctx.fill(cone);
+  ctx.save(); ctx.clip(cone);
+  ctx.fillStyle = halftone(ctx, P.dark, 0.35, k, ANGLE.dark, 1.6);
+  ctx.fillRect(0.5, 1, 7, 13);
+  ctx.strokeStyle = P.dark; ctx.lineWidth = 0.9;
+  const ph = drilling ? (t * 40) % 3.2 : 0;
+  for (let yy = 1 + ph - 3.2; yy < 14; yy += 3.2) { ctx.beginPath(); ctx.moveTo(-7, yy); ctx.lineTo(7, yy + 2.6); ctx.stroke(); }
+  ctx.restore();
+  ctx.strokeStyle = P.dark; ctx.lineWidth = 0.9; ctx.stroke(cone);
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+export { ICON as SCENE_ICONS };
+void drawIcon; void printText; void hasIcon;
