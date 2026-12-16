@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slime Smack</title>
+<link rel="icon" href="assets/sprites/slime.png">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<!-- SAMPLE GAME "Slime Smack". Keep the frame (top bar, stage, side panel, modal, tip, toasts); replace the rest. -->
+<div id="app">
+  <header class="topbar">
+    <div class="brand"><img src="assets/sprites/slime.png" alt="" class="px brand-ico"><span>SLIME<br>SMACK</span></div>
+    <div class="chips">
+      <div class="chip gold" data-tip="Slimes smacked."><img src="assets/sprites/coin.png" class="px" alt=""><b id="score">0</b></div>
+      <div class="chip hearts" data-tip="A wrong lane or an escape costs a heart."><span id="hearts"></span></div>
+      <div class="chip"><span class="lbl">BEST</span><b id="best">0</b></div>
+    </div>
+  </header>
+  <main class="layout">
+    <section class="col-left">
+      <div class="panel stage-panel">
+        <div class="stage-wrap" id="stageWrap">
+          <canvas id="scene" width="320" height="180"></canvas>
+          <div class="banner" id="banner"></div>
+          <div class="floaters" id="floaters"></div>
+        </div>
+      </div>
+      <div class="panel"><div class="lanes" id="lanes"></div></div>
+    </section>
+    <section class="col-right">
+      <div class="panel side">
+        <div class="panel-h"><span>HOW TO PLAY</span></div>
+        <p>A slime pops out of a hole. <em>Smack its lane</em> before it escapes.</p>
+        <p>Keys <em>1-5</em> or click. Wrong lane or an escape costs a heart. It gets faster.</p>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="modal" id="modal"><div class="modal-card" id="modalCard"></div></div>
+<div class="tip" id="tip"></div>
+<div class="toasts" id="toasts"></div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

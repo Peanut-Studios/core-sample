@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="../game/css/style.css">
+<!-- itch.io cover, 630x500. Rendered by tools/cover.mjs. SAMPLE: stage your own game's scene. -->
+<style>
+  html, body { margin: 0; width: 630px; height: 500px; overflow: hidden; background: #0b0910; }
+  #scene { position: absolute; left: -165px; top: -40px; width: 960px; height: 540px; image-rendering: pixelated; }
+  .shade { position: absolute; inset: 0; background: linear-gradient(rgba(11,9,16,.85) 0, rgba(11,9,16,0) 32%, rgba(11,9,16,0) 72%, rgba(11,9,16,.9) 100%); }
+  .title { position: absolute; top: 30px; left: 0; right: 0; text-align: center; font-family: 'Press Start 2P'; font-size: 44px; line-height: 1.25; color: #ffd23a; text-shadow: 5px 5px 0 #4a2f00; }
+  .tag { position: absolute; bottom: 22px; left: 0; right: 0; text-align: center; font-family: 'Press Start 2P'; font-size: 13px; color: #ece4f4; text-shadow: 2px 2px 0 #000; }
+  .floaters { display: none; }
+</style></head>
+<body><canvas id="scene" width="320" height="180"></canvas><div class="shade"></div>
+<div class="title">SLIME<br>SMACK</div><div class="tag">SMACK IT BEFORE IT ESCAPES</div><div id="fl" class="floaters"></div>
+<script type="module">
+import { Scene, loadSprites } from '../game/js/scene.js';
+const sp = await loadSprites(['slime', 'grass', 'tree'], '../game/assets/sprites/');
+await document.fonts.ready;
+const scene = new Scene(document.getElementById('scene'), sp, document.getElementById('fl'));
+scene.handle([{ type: 'spawn', lane: 2 }]);
+scene.update(0.5);
+scene.draw();
+document.body.dataset.ready = '1';
+</script></body></html>

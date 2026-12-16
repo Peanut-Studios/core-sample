@@ -1,0 +1,44 @@
+name: automerge
+
+# The factory merges its own PRs: when the "build" workflow passes on a PR from a
+# claude/* branch, squash-merge it and start the main build, which ships to itch.io.
+# Add the label "hold" to a PR to stop this.
+
+on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      startsWith(github.event.workflow_run.head_branch, 'claude/')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+    steps:
+      - name: Merge the PR if it is still on the tested commit
+        run: |
+          pr=$(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$BRANCH" --jq '.[0]')
+          if [ -z "$pr" ] || [ "$pr" = "null" ]; then echo "No open PR for $BRANCH"; exit 0; fi
+          num=$(echo "$pr" | jq -r .number)
+          sha=$(echo "$pr" | jq -r .head.sha)
+          draft=$(echo "$pr" | jq -r .draft)
+          hold=$(echo "$pr" | jq -r '[.labels[].name] | index("hold") != null')
+          if [ "$draft" = "true" ] || [ "$hold" = "true" ]; then echo "PR #$num is a draft or on hold"; exit 0; fi
+          if [ "$sha" != "$HEAD_SHA" ]; then echo "PR #$num moved on since this build; waiting for the next one"; exit 0; fi
+          title=$(echo "$pr" | jq -r .title)
+          gh api -X PUT "repos/$REPO/pulls/$num/merge" -f merge_method=squash -f sha="$sha" -f commit_title="$title (#$num)"
+          # Merges made with GITHUB_TOKEN don't trigger push workflows, so start the main build (and ship) here.
+          gh workflow run build.yml --repo "$REPO" --ref main
+          echo "Merged PR #$num and started the main build"

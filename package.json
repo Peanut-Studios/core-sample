@@ -1,0 +1,14 @@
+{
+  "name": "web-game",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node tools/serve.mjs game 8080",
+    "playtest": "node tests/playtest.mjs",
+    "smoke": "node tests/smoke.mjs",
+    "verify": "bash tools/verify.sh"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}
