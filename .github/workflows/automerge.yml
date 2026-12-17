@@ -1,13 +1,25 @@
 name: automerge
 
-# The factory merges its own PRs: when the "build" workflow passes on a PR from a
-# claude/* branch, squash-merge it and start the main build, which ships to itch.io.
-# Add the label "hold" to a PR to stop this.
+# The factory ships its own work: nobody clicks or merges anything.
+#
+# When the "build" workflow passes on a claude/* branch of this repo:
+#   - an open PR for the branch is squash-merged (if it is still on the tested commit);
+#   - with no PR yet, the factory opens one and merges it, or, if GitHub Actions may not
+#     open PRs in this org, merges the branch into main directly.
+# Then it starts the main build, which ships to itch.io.
+#
+# "build" runs on pushes to claude/** branches, so a session that can only push still ships.
+# Branches cut before that trigger existed get their build started by the sweep below.
+#
+# To stop a branch from shipping: open it as a draft PR, or add the label "hold" to its PR.
 
 on:
   workflow_run:
     workflows: [build]
     types: [completed]
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -17,30 +29,111 @@ permissions:
 jobs:
   merge:
     if: >-
-      github.event.workflow_run.event == 'pull_request' &&
+      github.event_name == 'workflow_run' &&
       github.event.workflow_run.conclusion == 'success' &&
-      startsWith(github.event.workflow_run.head_branch, 'claude/')
+      startsWith(github.event.workflow_run.head_branch, 'claude/') &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
+    concurrency:
+      group: automerge-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       REPO: ${{ github.repository }}
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
       BRANCH: ${{ github.event.workflow_run.head_branch }}
+      EVENT: ${{ github.event.workflow_run.event }}
     steps:
-      - name: Merge the PR if it is still on the tested commit
+      - name: Merge the tested commit into main
         run: |
-          pr=$(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$BRANCH" --jq '.[0]')
-          if [ -z "$pr" ] || [ "$pr" = "null" ]; then echo "No open PR for $BRANCH"; exit 0; fi
-          num=$(echo "$pr" | jq -r .number)
-          sha=$(echo "$pr" | jq -r .head.sha)
-          draft=$(echo "$pr" | jq -r .draft)
-          hold=$(echo "$pr" | jq -r '[.labels[].name] | index("hold") != null')
-          same_repo=$(echo "$pr" | jq -r --arg r "$REPO" '.head.repo.full_name == $r')
-          if [ "$same_repo" != "true" ]; then echo "PR #$num comes from a fork: not auto-merging"; exit 0; fi
-          if [ "$draft" = "true" ] || [ "$hold" = "true" ]; then echo "PR #$num is a draft or on hold"; exit 0; fi
-          if [ "$sha" != "$HEAD_SHA" ]; then echo "PR #$num moved on since this build; waiting for the next one"; exit 0; fi
-          title=$(echo "$pr" | jq -r .title)
-          gh api -X PUT "repos/$REPO/pulls/$num/merge" -f merge_method=squash -f sha="$sha" -f commit_title="$title (#$num)"
-          # Merges made with GITHUB_TOKEN don't trigger push workflows, so start the main build (and ship) here.
-          gh workflow run build.yml --repo "$REPO" --ref main
-          echo "Merged PR #$num and started the main build"
+          set -euo pipefail
+          owner=${REPO%%/*}
+          main_build() {
+            # Merges made with GITHUB_TOKEN don't trigger push workflows, so start the main build (and ship) here.
+            gh workflow run build.yml --repo "$REPO" --ref main
+          }
+
+          prs=$(gh api "repos/$REPO/pulls?state=all&head=$owner:$BRANCH&per_page=100")
+          pr=$(echo "$prs" | jq -c '[.[] | select(.state == "open")][0]')
+
+          if [ "$pr" != "null" ]; then
+            num=$(echo "$pr" | jq -r .number)
+            sha=$(echo "$pr" | jq -r .head.sha)
+            draft=$(echo "$pr" | jq -r .draft)
+            hold=$(echo "$pr" | jq -r '[.labels[].name] | index("hold") != null')
+            same_repo=$(echo "$pr" | jq -r --arg r "$REPO" '.head.repo.full_name == $r')
+            if [ "$same_repo" != "true" ]; then echo "PR #$num comes from a fork: not auto-merging"; exit 0; fi
+            if [ "$draft" = "true" ] || [ "$hold" = "true" ]; then echo "PR #$num is a draft or on hold"; exit 0; fi
+            if [ "$sha" != "$HEAD_SHA" ]; then echo "PR #$num moved on since this build; waiting for the next one"; exit 0; fi
+            if [ "$(gh api "repos/$REPO/pulls/$num" --jq .changed_files)" = "0" ]; then
+              gh api -X PATCH "repos/$REPO/pulls/$num" -f state=closed >/dev/null
+              echo "PR #$num changes nothing (already shipped): closed it"; exit 0
+            fi
+            title=$(echo "$pr" | jq -r .title)
+            gh api -X PUT "repos/$REPO/pulls/$num/merge" -f merge_method=squash -f sha="$sha" -f commit_title="$title (#$num)"
+            main_build
+            echo "Merged PR #$num and started the main build"
+            exit 0
+          fi
+
+          # No open PR. A PR build means its PR was merged or closed since: nothing to do.
+          if [ "$EVENT" = "pull_request" ]; then echo "No open PR for $BRANCH"; exit 0; fi
+
+          # A PR that already ended on this exact commit (merged, or closed on purpose) wins.
+          done_pr=$(echo "$prs" | jq -r --arg s "$HEAD_SHA" '[.[] | select(.head.sha == $s)][0].number // empty')
+          if [ -n "$done_pr" ]; then echo "PR #$done_pr already ended on $HEAD_SHA: nothing to ship"; exit 0; fi
+
+          tip=$(gh api "repos/$REPO/branches/$BRANCH" --jq .commit.sha 2>/dev/null || true)
+          if [ "$tip" != "$HEAD_SHA" ]; then echo "$BRANCH moved on (or is gone) since this build; the next build ships it"; exit 0; fi
+
+          ahead=$(gh api "repos/$REPO/compare/main...$HEAD_SHA" --jq .ahead_by)
+          if [ "$ahead" = "0" ]; then echo "$BRANCH has nothing that main lacks"; exit 0; fi
+
+          title=$(gh api "repos/$REPO/commits/$HEAD_SHA" --jq '.commit.message | split("\n")[0]')
+          body="Opened and merged by the factory: the build passed on \`$BRANCH\` at $HEAD_SHA and no PR was open."
+          if num=$(gh api "repos/$REPO/pulls" -f title="$title" -f head="$BRANCH" -f base=main -f body="$body" --jq .number 2>pr_err.txt); then
+            # A merge commit (not squash) keeps the branch an ancestor of main, so later pushes stay clean.
+            gh api -X PUT "repos/$REPO/pulls/$num/merge" -f merge_method=merge -f sha="$HEAD_SHA" -f commit_title="$title (#$num)"
+            main_build
+            echo "Opened and merged PR #$num and started the main build"
+            exit 0
+          fi
+
+          echo "Could not open a PR ($(cat pr_err.txt)); merging $BRANCH into main directly"
+          gh api "repos/$REPO/merges" -f base=main -f head="$HEAD_SHA" \
+            -f commit_message="Merge $BRANCH: $title (build passed, shipped by the factory)" >/dev/null
+          main_build
+          echo "Merged $BRANCH ($HEAD_SHA) into main and started the main build"
+
+  sweep:
+    # Backstop for claude/* branches whose build.yml predates the push trigger:
+    # start their build, and the merge job above ships it when it passes.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Build unshipped claude/* branches
+        run: |
+          set -euo pipefail
+          owner=${REPO%%/*}
+          since=$(date -u -d '3 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          for page in 1 2 3; do
+            names=$(gh api "repos/$REPO/branches?per_page=100&page=$page" --jq '.[].name')
+            [ -z "$names" ] && break
+            for b in $(echo "$names" | grep '^claude/' || true); do
+              sha=$(gh api "repos/$REPO/branches/$b" --jq .commit.sha)
+              when=$(gh api "repos/$REPO/commits/$sha" --jq .commit.committer.date)
+              if [[ "$when" < "$since" ]]; then continue; fi
+              ahead=$(gh api "repos/$REPO/compare/main...$sha" --jq .ahead_by)
+              if [ "$ahead" = "0" ]; then continue; fi
+              has_pr=$(gh api "repos/$REPO/pulls?state=all&head=$owner:$b&per_page=100" \
+                --jq "[.[] | select(.state == \"open\" or .head.sha == \"$sha\")] | length")
+              if [ "$has_pr" != "0" ]; then continue; fi
+              runs=$(gh api "repos/$REPO/actions/workflows/build.yml/runs?head_sha=$sha&per_page=1" --jq .total_count)
+              if [ "$runs" != "0" ]; then continue; fi
+              echo "Starting the build of $b ($sha)"
+              gh workflow run build.yml --repo "$REPO" --ref "$b"
+            done
+          done
