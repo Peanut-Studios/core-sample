@@ -1,0 +1,17 @@
+{
+  "tagline": "Drill a hostile planet to its core, one dive at a time",
+  "genre": "simulation",
+  "tags": [
+    "incremental",
+    "mining",
+    "idle",
+    "upgrades",
+    "exploration",
+    "science-fiction",
+    "space",
+    "procedural",
+    "singleplayer",
+    "2d"
+  ],
+  "description": "Drill down through a hostile planet, haul ore back up, and spend it on a better rig. Each dive lasts a minute or two; every upgrade takes you deeper.\n\nFour planets, each with its own ores, hazards and a Core at the bottom to crack: a rust world, an ice moon, a fungal jungle and a molten world. Watch out for gas pockets, lava and burrowing worms, collect fossils and artifacts, and build drones that earn while you are away.\n\n## How to play\n- Steer the drill pod left, right and down through the rock\n- Surface before your fuel runs out, or the winch hauls you up\n- Spend credits on a 32-node upgrade tree: drill, fuel, hull, cargo, sensors and more\n- Crack all four cores to win (about an hour), then keep going in endless mode"
+}
