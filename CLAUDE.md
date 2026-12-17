@@ -26,7 +26,7 @@ This repo is one small game made from the studio web template (`MiBingy/web-game
 - Look at the screenshots in `build/screens/` before calling a visual change done.
 - The playtest bot (`game/js/bot.js`) still plays the real mechanic. When the mechanic changes, update the bot and keep (or add) checks. Never delete a check to get green.
 - `itch/cover.png` (630x500) is up to date: run `node tools/cover.mjs` after art changes. itch.io has no cover API, so tell the person to upload it by hand.
-- Work on a `claude/*` branch and open a PR. It merges itself when CI passes (`automerge.yml`), and `main` auto-ships to itch.io. Never wait for the person to merge.
+- Work on a `claude/*` branch and push it. A green build of the branch ships it: `automerge.yml` merges its PR, or opens one itself (or merges the branch straight into main) when none is open, and `main` auto-ships to itch.io. Open a PR when your session can; it is fine if it cannot. Never ask the person to click or merge. To keep a branch from shipping, open it as a draft PR or label its PR `hold`.
 
 ## Git
 - Small commits with plain messages. PR description: what changed, how it was verified (paste the playtest output).
