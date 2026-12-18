@@ -366,10 +366,60 @@ export class Game {
     this._mark = 0;                    // events before this index were already delivered by step()
     this._droneAcc = save?.droneAcc || 0; // fractional drone credits not yet paid
     this._droneTimer = 0;
+    this.recovered = null; // the haul of a dive that was cut off by a reload (banked from save.dive)
+    if (save?.dive) this.bankDive(save.dive);
   }
 
   static fromJSON(obj) { return new Game({ save: typeof obj === 'string' ? JSON.parse(obj) : obj }); }
-  toJSON() { return { v: 1, seed: this.seed, droneAcc: this._droneAcc, meta: JSON.parse(JSON.stringify(this.meta)) }; }
+  // A save taken mid-dive carries the dive's haul so far (`dive`); loading it banks that haul as if
+  // the pod had surfaced. Meta already holds what the dive changed live (core damage, dive count).
+  toJSON() {
+    const out = { v: 1, seed: this.seed, droneAcc: this._droneAcc, meta: JSON.parse(JSON.stringify(this.meta)) };
+    const dive = this.snapshotDive();
+    if (dive) out.dive = dive;
+    return out;
+  }
+
+  // The part of a running dive that a reload must not lose. Pure data, JSON-safe. null at base.
+  snapshotDive() {
+    const d = this.dive;
+    if (this.phase !== 'dive' || !d || d.over) return null;
+    return {
+      planet: d.planet, cargo: { ...d.cargo }, cargoCount: d.cargoCount,
+      found: { artifacts: [...d.found.artifacts], fossils: [...d.found.fossils], crates: d.found.crates, fuelCells: d.found.fuelCells, fossilCredits: d.found.fossilCredits },
+      bounty: d.bounty, maxDepth: d.maxDepth, prevBest: d.prevBest, cells: d.cells, bombsUsed: d.bombsUsed, kills: d.kills,
+      time: Math.round(d.time * 10) / 10, coreHit: d.coreHit, coreMax: d.coreMax, oreMult: d.stats.oreMult,
+    };
+  }
+
+  // Banks a snapshot from snapshotDive() through the same code as surfacing. Sets this.recovered
+  // and this.lastHaul (haul.recovered = true). Emits nothing. Returns the haul (null if not a snapshot).
+  bankDive(snap) {
+    if (!snap || typeof snap !== 'object' || this.phase !== 'base') return null;
+    const num = (v) => (Number.isFinite(+v) && +v > 0 ? +v : 0);
+    const cargo = {};
+    let cargoCount = 0;
+    for (const [id, n] of Object.entries(snap.cargo || {})) {
+      const c = Math.floor(num(n));
+      if (c > 0 && TILES[id]?.kind === 'ore') { cargo[id] = c; cargoCount += c; }
+    }
+    const f = snap.found || {};
+    const ids = (a, list) => (Array.isArray(a) ? a.filter((id) => list.some((x) => x.id === id)) : []);
+    const planet = Math.min(Math.max(0, snap.planet | 0), PLANETS.length - 1);
+    const d = {
+      planet, cargo, cargoCount, lost: {},
+      found: { artifacts: ids(f.artifacts, ARTIFACTS), fossils: ids(f.fossils, FOSSILS), crates: num(f.crates), fuelCells: num(f.fuelCells), fossilCredits: num(f.fossilCredits) },
+      bounty: num(snap.bounty), maxDepth: num(snap.maxDepth), prevBest: num(snap.prevBest), cells: num(snap.cells),
+      bombsUsed: num(snap.bombsUsed), kills: num(snap.kills), time: num(snap.time), coreHit: num(snap.coreHit),
+      coreMax: num(snap.coreMax) || this.meta.coreMax[planet],
+      stats: { oreMult: num(snap.oreMult) || this.stats().oreMult },
+    };
+    const haul = this._settle(d, 'surface');
+    haul.recovered = true;
+    this.lastHaul = haul;
+    this.recovered = haul;
+    return haul;
+  }
 
   emit(type, data = {}) { this.events.push({ type, ...data }); }
   // Actions drop the events a step already delivered, so game.events right after an action holds
@@ -1009,6 +1059,17 @@ export class Game {
       for (const id of ids) if (d.cargo[id] <= 0) delete d.cargo[id];
       m.stats.wrecks += 1;
     }
+    this.lastHaul = this._settle(d, reason);
+    this.lastDive = d;
+    this.dive = null;
+    this.phase = 'base';
+    this.input = null;
+    this.emit('dive-end', { reason, haul: this.lastHaul });
+  }
+
+  // Sells a finished dive's haul into meta and returns the haul summary (endDive and bankDive).
+  _settle(d, reason) {
+    const m = this.meta, s = d.stats, p = d.planet;
     const ore = {};
     let oreCredits = 0;
     for (const [id, count] of Object.entries(d.cargo)) {
@@ -1031,7 +1092,7 @@ export class Game {
       shards = m.endless > 0 ? (ENDLESS.shards ?? 6) : (PLANETS[p].core.shards ?? 1);
       m.shards += shards;
     }
-    this.lastHaul = {
+    return {
       reason, planet: p, ore, oreCredits,
       crateCredits: d.found.crates, fossilCredits: d.found.fossilCredits, bounty: d.bounty, total,
       lost: d.lost, depth: d.maxDepth, prevBest: d.prevBest, record,
@@ -1041,11 +1102,6 @@ export class Game {
       time: Math.round(d.time * 10) / 10, fuelCells: d.found.fuelCells, kills: d.kills, cells: d.cells,
       endless: m.endless,
     };
-    this.lastDive = d;
-    this.dive = null;
-    this.phase = 'base';
-    this.input = null;
-    this.emit('dive-end', { reason, haul: this.lastHaul });
   }
 
   // ------------------------------------------------------------ planets

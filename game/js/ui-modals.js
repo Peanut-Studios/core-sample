@@ -135,10 +135,14 @@ export class Modals {
       h.coreDamage && !h.cracked ? `<div>CORE LEFT<b>${Math.round((h.coreHp / coreMax) * 100)}%</b></div>` : '',
       h.shards ? `<div class="rec">SHARDS<b>+${h.shards}</b></div>` : '',
     ].join('');
-    const html = `
-      <div class="haul-head"><span class="reason-stamp ${h.reason}">${r.stamp}</span></div>
+    const head = h.recovered
+      ? `<div class="haul-head"><span class="reason-stamp recovered">RECOVERED</span></div>
+      <h1>${riso('RECOVERED YOUR LAST DIVE')}</h1>
+      <p>The page closed mid-dive. The winch brought the pod up with everything it held.</p>`
+      : `<div class="haul-head"><span class="reason-stamp ${h.reason}">${r.stamp}</span></div>
       <h1>${riso(h.cracked ? 'CORE CRACKED' : r.title)}</h1>
-      <p>${esc(r.text())}</p>
+      <p>${esc(r.text())}</p>`;
+    const html = `${head}
       <div class="tally" id="tally">
         ${rows.map((x, i) => `<div class="trow ${x.cls || ''}" data-i="${i}">${ci(x.icon, x.ink)}<span class="nm">${esc(x.name)}</span><span class="ct">${esc(x.ct)}</span><span class="v">${x.txt || (x.v == null ? '' : '$0')}</span></div>`).join('')}
         <div class="trow total" id="tallyTotal"><span class="nm">TOTAL</span><span class="v">$0</span></div>
@@ -252,7 +256,7 @@ export class Modals {
   }
 
   // ---------------------------------------------------------------- settings, credits
-  settings() {
+  settings(saveInfo) {
     const a = this.ui.audio;
     this.show('settings', `
       <button class="x" data-act="close" aria-label="Close">&times;</button>
@@ -261,10 +265,55 @@ export class Modals {
         <div class="set-row"><div><b>SOUND</b><span>Synth effects and the planet drone. (M)</span></div><button class="toggle ${a?.muted ? '' : 'on'}" data-act="mute" aria-label="Sound"></button></div>
         <div class="set-row"><div><b>VOLUME</b><span id="volTxt">${Math.round((a?.volume ?? 0.7) * 100)}%</span></div><input class="vol" id="volume" type="range" min="0" max="100" value="${Math.round((a?.volume ?? 0.7) * 100)}" aria-label="Volume"></div>
         <div class="set-row"><div><b>CREDITS</b><span>Icons, fonts and tools.</span></div><button class="btn small" data-act="credits">${ci('scroll-unfurled')}VIEW</button></div>
+        <div class="set-row"><div><b>SAVE CODE</b><span>Back up your progress or move it to another browser.</span></div><div class="btns"><button class="btn small" data-act="export">${ci('cloud-download')}COPY</button><button class="btn small" data-act="import">${ci('cloud-upload')}LOAD</button></div></div>
         <div class="set-row danger-row"><div><b>RESET SAVE</b><span>Start Core Sample from scratch.</span></div><button class="btn small danger" data-act="reset">${ci('trash-can')}RESET</button></div>
       </div>
-      <div class="save-line">Saves automatically after every dive and purchase.</div>`,
+      <div class="save-line ${saveInfo?.status === 'blocked' ? 'warn' : ''}">${saveLine(saveInfo)}</div>`,
     { size: 'narrow' });
+  }
+
+  // ---------------------------------------------------------------- save codes and blocked storage
+  saveCode(code, { copied = false, blocked = false } = {}) {
+    this.show('savecode', `
+      <button class="x" data-act="close" aria-label="Close">&times;</button>
+      <div class="kicker">Backup</div>
+      <h2>${riso('SAVE CODE')}</h2>
+      ${blocked ? blockedText() : ''}
+      <textarea class="code-box" id="codeBox" readonly spellcheck="false" aria-label="Save code">${esc(code)}</textarea>
+      <div class="code-note" id="codeNote">${copied ? 'Copied to the clipboard. ' : ''}Keep it somewhere safe. Paste it into Settings &gt; Save code &gt; Load to get this progress back.</div>
+      <div class="row"><button class="btn" data-act="close">DONE</button><button class="btn ink-b" data-act="copy-code">${ci('cloud-download')}COPY</button></div>`,
+    { size: 'narrow', now: true, after: (card) => card.querySelector('#codeBox')?.select() });
+  }
+
+  importCode() {
+    this.show('import', `
+      <button class="x" data-act="close" aria-label="Close">&times;</button>
+      <div class="kicker">Restore</div>
+      <h2>${riso('LOAD A SAVE')}</h2>
+      <p>Paste a save code from Settings &gt; Save code &gt; Copy.</p>
+      <textarea class="code-box" id="importBox" spellcheck="false" placeholder="CS1...." aria-label="Paste a save code"></textarea>
+      <div class="code-note" id="importNote"></div>
+      <div class="row"><button class="btn" data-act="close">CANCEL</button><button class="btn ink-b" data-act="import-go">${ci('cloud-upload')}CHECK CODE</button></div>`,
+    { size: 'narrow', now: true, after: (card) => card.querySelector('#importBox')?.focus() });
+  }
+
+  confirmImport(info, onYes) {
+    this.show('confirm', `<div class="kicker">Load save</div><h2>REPLACE YOUR PROGRESS?</h2>
+      <p>This code holds <b>${esc(info)}</b>. Your current progress here will be replaced.</p>
+      <div class="row"><button class="btn" data-act="close">CANCEL</button><button class="btn ink-b" data-act="yes">${ci('cloud-upload')}LOAD IT</button></div>`,
+    { size: 'narrow', now: true });
+    this.current.onYes = () => { this.current = null; $('modal').classList.remove('on'); delete document.body.dataset.modal; this.queue = []; onYes(); };
+  }
+
+  saveHelp(info) {
+    const blocked = info?.status === 'blocked';
+    this.show('savehelp', `
+      <button class="x" data-act="close" aria-label="Close">&times;</button>
+      <div class="kicker">${blocked ? 'Warning' : 'Autosave'}</div>
+      <h2>${riso(blocked ? 'SAVES ARE BLOCKED' : 'YOUR PROGRESS IS SAVED')}</h2>
+      ${blocked ? blockedText() : `<p>${saveLine(info)}</p><p class="code-note">The game saves every few seconds, after every dive and purchase, and when you leave. A dive cut short by a closed tab is banked the next time you play.</p>`}
+      <div class="row"><button class="btn" data-act="close">OK</button><button class="btn ${blocked ? 'ink-b' : ''}" data-act="export">${ci('cloud-download')}SAVE CODE</button></div>`,
+    { size: 'narrow', now: true });
   }
 
   credits() {
@@ -280,6 +329,22 @@ export class Modals {
       <div class="row"><button class="btn" data-act="close">BACK</button></div>`,
     { size: 'narrow', now: true });
   }
+}
+
+function saveLine(info) {
+  if (!info) return 'Saves automatically after every dive and purchase.';
+  const when = info.lastSaved ? ` Last saved at <b>${new Date(info.lastSaved).toLocaleTimeString()}</b>.` : '';
+  if (info.status === 'blocked') return 'Your browser is blocking saves for this embedded game. Copy your save code before you leave.';
+  if (info.status === 'backup-only') return `Saving to the backup store (the quick store is full or blocked here).${when}`;
+  return `Saves automatically every few seconds, after every dive and purchase, and when you leave.${when}`;
+}
+function blockedText() {
+  return `<p>Your browser is not letting this game keep anything: on itch.io the game runs in a frame from another site, and some browsers block or wipe storage for those. Progress made now will be lost when the tab closes.</p>
+    <ul class="blocked-how">
+      <li>Allow cookies and site data for <b>itch.zone</b> (or turn off strict tracking protection for itch.io), then reload.</li>
+      <li>Private windows never keep saves.</li>
+      <li>Or copy your save code now and load it next time from Settings.</li>
+    </ul>`;
 }
 
 function statLine(a) {

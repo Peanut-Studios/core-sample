@@ -5,6 +5,7 @@
 import * as D from '../game/js/data.js';
 import { Game } from '../game/js/logic.js';
 import { Bot } from '../game/js/bot.js';
+import { SaveStore, encodeSave, decodeSave } from '../game/js/save.js';
 import os from 'node:os';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
@@ -407,6 +408,89 @@ function checkSave() {
   check(h.meta.credits === g.meta.credits && JSON.stringify(h.stats()) === JSON.stringify(g.stats()), 'a loaded save has the same credits and stats');
   const n = new Game({ seed: 11, save: json });
   check(n.meta.credits === g.meta.credits, 'new Game({save}) loads a save');
+  check(!('dive' in g.toJSON()) && g.snapshotDive() === null, 'a save at base carries no dive');
+}
+
+// A reload or a closed tab mid-dive must not lose the dive: the save carries its haul so far, and
+// loading banks it exactly like surfacing would.
+// save.js in Node: a fake localStorage (no IndexedDB here, so localStorage alone decides the status).
+async function checkSaveStore() {
+  const mem = new Map();
+  let full = false;
+  globalThis.localStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => { if (full) { const e = new Error('quota'); e.name = 'QuotaExceededError'; throw e; } mem.set(k, String(v)); },
+    removeItem: (k) => mem.delete(k),
+  };
+  try {
+    const old = new Game({ seed: 3 }); old.meta.credits = 77; old.touch(1000);
+    mem.set('core-sample.save', JSON.stringify(old.toJSON())); // a save from before save.js
+    const st = new SaveStore();
+    const l0 = await st.load();
+    check(l0 && l0.meta.credits === 77, 'the old core-sample.save key still loads');
+    const g = new Game({ seed: 3 }); g.meta.credits = 500;
+    check(await st.write(g.toJSON()) === 'ok' && st.status === 'ok', 'a save writes and reports ok');
+    check(JSON.parse(mem.get('core-sample.save.prev')).meta.credits === 77, 'the previous save is kept as core-sample.save.prev');
+    mem.set('core-sample.save', '{"meta": broken');
+    const l1 = await new SaveStore().load();
+    check(l1 && l1.meta.credits === 77, 'a corrupt main save falls back to the previous copy');
+    full = true;
+    const s3 = await new SaveStore().write(g.toJSON());
+    check(s3 === 'blocked', `with localStorage full and no IndexedDB the status is blocked (${s3})`);
+    full = false;
+    g.startDive(); g.dive.cargo = { [firstOf('ore')]: 2 }; g.dive.cargoCount = 2;
+    const code = await encodeSave(g.toJSON());
+    const back = await decodeSave(`  ${code}\n`);
+    check(/^CS[01]\./.test(code) && back && back.meta.credits === 500 && back.dive && back.dive.cargoCount === 2, `a save code round-trips (${code.length} chars)`);
+    check(await decodeSave('hello') === null && await decodeSave('CS1.!!!') === null, 'a bad save code is rejected');
+  } finally { delete globalThis.localStorage; }
+}
+
+function checkInterruptedDive() {
+  const ore = firstOf('ore');
+  const g = lab({ seed: 21 });
+  // drill into the core a little first so core damage is part of the dive
+  const p = g.meta.planet;
+  const coreMax = g.meta.coreHp[p];
+  g.damageCore(coreMax * 0.2, true);
+  const coreAfterHit = g.meta.coreHp[p];
+  g.dive.cargo = { [ore]: 4 }; g.dive.cargoCount = 4;
+  g.dive.found.crates = 37; g.dive.bounty = 12; g.dive.maxDepth = 30;
+  const fossil = FOSSILS.find((f) => f.planet === p) || FOSSILS[0];
+  const art = ARTIFACTS.find((a) => a.planet === p) || ARTIFACTS[0];
+  g.dive.found.fossils.push(fossil.id); g.dive.found.fossilCredits = 50;
+  g.dive.found.artifacts.push(art.id);
+  const credits0 = g.meta.credits;
+  const snap = JSON.parse(JSON.stringify(g.toJSON()));
+  check(!!snap.dive && snap.dive.cargo[ore] === 4 && snap.dive.found.crates === 37, 'a mid-dive save carries the dive haul (cargo, crates)');
+
+  // the reference: the same dive surfaced for real
+  const ref = Game.fromJSON(JSON.parse(JSON.stringify(g.toJSON()))); // banks on load
+  g.surface();
+  const real = g.lastHaul;
+  check(ref.recovered && ref.recovered.recovered === true && ref.phase === 'base', 'loading a mid-dive save banks the dive (recovered haul, at base)');
+  check(ref.recovered && ref.recovered.total === real.total && ref.meta.credits === g.meta.credits,
+    `the recovered haul pays what surfacing pays (${ref.recovered && ref.recovered.total} vs ${real.total}; credits ${ref.meta.credits} vs ${g.meta.credits})`);
+  check(ref.meta.credits === credits0 + real.total && real.total >= 4 * TILES[ore].value + 37 + 12 + 50, `credits rise by the haul (${credits0} -> ${ref.meta.credits})`);
+  check(near(ref.meta.coreHp[p], coreAfterHit, 1e-6) && ref.meta.coreHp[p] < coreMax, `core damage from the cut dive is kept (${coreMax} -> ${ref.meta.coreHp[p]})`);
+  check(ref.meta.fossils.includes(fossil.id) && ref.meta.artifacts.includes(art.id), 'fossils and artifacts found in the cut dive are kept');
+  check(ref.meta.bestDepth[p] >= 30, 'the cut dive counts for best depth');
+
+  // nothing doubles: loading the same save twice, or re-loading the banked game, pays once
+  const twice = Game.fromJSON(snap);
+  check(twice.meta.credits === ref.meta.credits, 'loading the same mid-dive save twice pays the haul once each, not twice');
+  const again = Game.fromJSON(JSON.parse(JSON.stringify(ref.toJSON())));
+  check(!('dive' in ref.toJSON()) && again.meta.credits === ref.meta.credits && !again.recovered, 'a banked game saves without the dive, so a second load adds nothing');
+  check(again.meta.fossils.filter((id) => id === fossil.id).length === 1 && again.meta.stats.oreMined === ref.meta.stats.oreMined, 'no fossil or ore stat is counted twice');
+
+  // garbage in a dive snapshot is ignored, not crashed on
+  const bad = Game.fromJSON({ ...JSON.parse(JSON.stringify(ref.toJSON())), dive: { cargo: { nope: 5, [ore]: 'x' }, found: { artifacts: ['nope'] }, bounty: -4 } });
+  check(bad.meta.credits === ref.meta.credits && !bad.meta.artifacts.includes('nope'), 'a broken dive snapshot banks nothing harmful');
+
+  // a fresh dive with nothing in it banks an empty haul and changes no credits
+  const e = new Game({ seed: 5 }); e.startDive();
+  const empty = Game.fromJSON(JSON.parse(JSON.stringify(e.toJSON())));
+  check(empty.recovered && empty.recovered.total === 0 && empty.meta.credits === 0, 'an empty cut dive banks nothing');
 }
 
 const T0 = 1.7e12; // a realistic Date.now()
@@ -602,6 +686,8 @@ if (!isMainThread) {
   group('core', checkCore);
   group('shop', checkShop);
   group('save', checkSave);
+  group('interrupted dive', checkInterruptedDive);
+  try { await checkSaveStore(); } catch (e) { check(false, `save store: threw ${e && e.stack ? e.stack.split('\n').slice(0, 3).join(' | ') : e}`); }
   group('idle earnings', checkIdle);
   group('world gen', checkWorldGen);
   group('idle player', checkIdlePlayer);
