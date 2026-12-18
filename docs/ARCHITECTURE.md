@@ -8,7 +8,7 @@ Several people (agents) build this game in parallel. Each owns files; everyone c
 | `game/js/logic.js` | systems | The rules. `Game` class: meta progression, dives, world generation, economy, save/load. Pure, runs in Node. |
 | `game/js/rng.js` | systems | Seeded RNG (exists: `makeRng(seed)` with `next()`, `int(a,b)`, `pick(arr)`). |
 | `game/js/scene.js`, `game/js/ink.js` | art | Canvas renderer: riso look, camera, tiles, pod, critters, particles, floaters, base/surface view. |
-| `game/index.html`, `game/css/style.css`, `game/js/main.js`, `game/js/ui.js` | ui | The page: HUD, upgrade tree, modals, input, game loop, save timing, `window.__pw`. |
+| `game/index.html`, `game/css/style.css`, `game/js/main.js`, `game/js/ui.js`, `game/js/ui-save.js`, `game/js/save.js` | ui | The page: HUD, upgrade tree, modals, input, game loop, save timing, `window.__pw`. |
 | `game/js/audio.js` | audio | WebAudio synth: sound effects for events, ambient drone per planet, mute. |
 | `game/js/bot.js`, `tests/*.mjs`, `tools/verify.sh` | qa | Playtest bot, rule checks, balance runs, browser smoke test. |
 | `tools/cover.html`, `tools/cover.mjs` | art | itch.io cover 630x500. |
@@ -116,7 +116,10 @@ export class Game {
   launch() -> bool              // after the current planet's core is cracked: go to the next planet (or win)
   idleEarnings(nowMs) -> credits // offline drone income since meta.lastSeen (capped 2 h); applies it
   touch(nowMs)                  // meta.lastSeen = nowMs
-  toJSON() / static fromJSON(obj)
+  toJSON() / static fromJSON(obj) // mid-dive, toJSON() adds `dive: snapshotDive()`; loading such a save banks it
+  snapshotDive() -> null | { planet, cargo, cargoCount, found, bounty, maxDepth, prevBest, cells, bombsUsed, kills, time, coreHit, coreMax, oreMult }
+  bankDive(snap) -> haul        // sells a snapshot through the same code as surfacing; sets lastHaul and
+                                // recovered (haul.recovered = true); emits nothing. Core damage is already in meta.
 }
 Dive = {
   planet, seed, cols, rows,      // rows = surfaceRows + planet.depth + core chamber rows

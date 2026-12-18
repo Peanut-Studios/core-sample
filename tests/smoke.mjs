@@ -212,6 +212,120 @@ try {
   const overflow = await narrow.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   check(overflow <= 2, `the narrow layout has no sideways scroll (${overflow}px)`);
   await narrow.close();
+
+  // ---------------------------------------------------------------- saves: a reload mid-dive keeps the dive
+  const sv = await newPage();
+  await open(sv, 'seed=4242&speed=4');
+  await sv.click('[data-act="new"]');
+  await sv.waitForTimeout(500);
+  for (let k = 0; k < 3 && (await closeModals(sv)); k++);
+  check(await visible(sv, '#saveInd'), 'the save indicator is in the top bar');
+  const dv = await centre(sv, '[data-act="dive"]');
+  if (dv) await sv.mouse.click(dv.x, dv.y);
+  await sv.waitForTimeout(1200);
+  const expect = await sv.evaluate(async () => {
+    const { ORES, TILES } = await import('./js/data.js');
+    const g = window.__pw.game, d = g.dive;
+    if (!d) return null;
+    const ore = ORES[0];
+    d.cargo = { [ore]: 5 }; d.cargoCount = 5; d.found.crates = 33;
+    return { credits: g.meta.credits + Math.round(5 * TILES[ore].value * d.stats.oreMult) + 33, dives: g.meta.totalDives, coreHp: g.meta.coreHp[g.meta.planet] };
+  });
+  check(!!expect, 'a dive is running before the reload');
+  await sv.reload();
+  await sv.waitForSelector('body[data-ready="1"]', { timeout: 15000 });
+  await sv.waitForTimeout(400);
+  const contTxt = await sv.evaluate(() => document.querySelector('.m-title [data-act="continue"]')?.textContent || '');
+  check(/\$[\d,]+/.test(contTxt) && contTxt.includes('last dive'), `the title's Continue shows the world and credits with the cut dive (${contTxt.replace(/\s+/g, ' ').trim()})`);
+  await sv.click('[data-act="continue"]');
+  await sv.waitForTimeout(1500);
+  const rec = await sv.evaluate(() => ({ kind: window.__pw.ui.modals.current?.kind, text: document.getElementById('modalCard')?.textContent || '' }));
+  check(rec.kind === 'haul' && /RECOVERED/.test(rec.text), `Continue shows the recovered dive in the haul modal (${rec.kind})`);
+  await shot(sv, '10-recovered');
+  for (let k = 0; k < 3 && (await closeModals(sv)); k++);
+  const after = await state(sv);
+  check(expect && after.phase === 'base' && after.credits === expect.credits, `the reload banked the dive (credits ${after.credits}, expected ${expect && expect.credits})`);
+  await sv.waitForTimeout(300);
+  await sv.reload();
+  await sv.waitForSelector('body[data-ready="1"]', { timeout: 15000 });
+  await sv.click('[data-act="continue"]');
+  await sv.waitForTimeout(600);
+  const again = await state(sv);
+  const kind2 = await sv.evaluate(() => window.__pw.ui.modals.current?.kind || null);
+  check(expect && again.credits === expect.credits && kind2 !== 'haul', `a second reload does not pay the dive twice (credits ${again.credits})`);
+  await shot(sv, '10-saved-topbar');
+  await sv.close();
+
+  // ---------------------------------------------------------------- saves: localStorage full -> IndexedDB
+  const qp = await newPage();
+  await qp.addInitScript(() => { Storage.prototype.setItem = function setItem() { throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); }; });
+  await open(qp, 'seed=4242&speed=4');
+  await qp.click('[data-act="new"]');
+  await qp.waitForTimeout(500);
+  for (let k = 0; k < 3 && (await closeModals(qp)); k++);
+  const qs = await qp.evaluate(async () => { window.__pw.game.meta.credits = 1234; return window.__pw.save(); });
+  const qInd = await qp.evaluate(() => document.getElementById('saveInd').dataset.status);
+  check(qs === 'backup-only' && qInd === 'backup-only', `with localStorage full the game still saves to IndexedDB (${qs}, indicator ${qInd})`);
+  await qp.reload();
+  await qp.waitForSelector('body[data-ready="1"]', { timeout: 15000 });
+  await qp.waitForTimeout(300);
+  const qHasCont = await visible(qp, '[data-act="continue"]');
+  if (qHasCont) await qp.click('[data-act="continue"]');
+  await qp.waitForTimeout(400);
+  const qAfter = await state(qp);
+  check(qHasCont && qAfter.credits === 1234, `after a reload the IndexedDB save loads (credits ${qAfter.credits})`);
+  await qp.close();
+
+  // ---------------------------------------------------------------- saves: all storage blocked -> warning and save code
+  const bp = await newPage();
+  await bp.addInitScript(() => {
+    Storage.prototype.setItem = function setItem() { throw new DOMException('blocked', 'SecurityError'); };
+    IDBFactory.prototype.open = function open() { throw new DOMException('blocked', 'SecurityError'); };
+  });
+  await open(bp, 'seed=4242&speed=4');
+  await bp.click('[data-act="new"]');
+  await bp.waitForTimeout(500);
+  for (let k = 0; k < 3 && (await closeModals(bp)); k++);
+  const bs = await bp.evaluate(async () => { window.__pw.game.meta.credits = 4321; return window.__pw.save(); });
+  await bp.waitForTimeout(200);
+  check(bs === 'blocked' && (await visible(bp, '.save-ind.warn')), `with all storage blocked the indicator warns (${bs})`);
+  await shot(bp, '11-blocked');
+  await bp.click('#saveInd');
+  await bp.waitForTimeout(300);
+  check(/BLOCKED/.test(await bp.evaluate(() => document.getElementById('modalCard').textContent)), 'the warning opens an explanation');
+  await bp.click('.m-savehelp [data-act="export"]');
+  await bp.waitForTimeout(500);
+  const code = await bp.evaluate(() => document.getElementById('codeBox')?.value || '');
+  check(/^CS[01]\./.test(code), `the save code is shown (${code.length} chars)`);
+  await shot(bp, '11-save-code');
+  await bp.close();
+
+  // ---------------------------------------------------------------- saves: import a save code from settings
+  const ip = await newPage();
+  await open(ip, 'seed=4242&speed=4');
+  await ip.click('[data-act="new"]');
+  await ip.waitForTimeout(500);
+  for (let k = 0; k < 3 && (await closeModals(ip)); k++);
+  await ip.click('[data-act="settings"]');
+  await ip.waitForTimeout(300);
+  await shot(ip, '12-settings');
+  await ip.click('.m-settings [data-act="import"]');
+  await ip.waitForTimeout(300);
+  await ip.fill('#importBox', 'not a code');
+  await ip.click('[data-act="import-go"]');
+  await ip.waitForTimeout(300);
+  check(await visible(ip, '#importNote.err'), 'a bad save code is refused with a message');
+  await ip.fill('#importBox', code);
+  await ip.click('[data-act="import-go"]');
+  await ip.waitForTimeout(400);
+  await ip.click('[data-act="yes"]');
+  await ip.waitForTimeout(500);
+  for (let k = 0; k < 3 && (await closeModals(ip)); k++);
+  const imp = await state(ip);
+  check(imp.credits === 4321 && imp.phase === 'base', `importing the save code loads it (credits ${imp.credits})`);
+  const stored = await ip.evaluate(() => JSON.parse(localStorage.getItem('core-sample.save') || 'null')?.meta?.credits);
+  check(stored === 4321, `the imported save is written to storage (${stored})`);
+  await ip.close();
 } catch (e) {
   failures.push(String(e));
   console.log(`FAIL ${e}`);

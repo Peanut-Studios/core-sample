@@ -6,6 +6,8 @@ import { Scene } from './scene.js';
 import { Audio } from './audio.js';
 import { UI } from './ui.js';
 import { $, iconSvg } from './ui-util.js';
+import { SaveStore } from './save.js';
+import { SaveIndicator, SaveCodes } from './ui-save.js';
 
 const STEP = WORLD.step || 1 / 60;
 const SAVE_KEY = 'core-sample.save';
@@ -23,6 +25,7 @@ const store = {
 };
 
 const state = { phase: 'title', game: null, saveEnabled: params.get('save') !== 'late' };
+const saves = new SaveStore({ key: SAVE_KEY });
 const audio = new Audio();
 const ui = new UI({ audio, speed: SPEED });
 const scene = new Scene($('scene'), $('floaters'));
@@ -42,17 +45,33 @@ function syncMute() {
 function toggleMute() { audio.setMuted(!audio.muted); saveAudio(); syncMute(); if (!audio.muted) audio.ui('click'); }
 
 // ---------------------------------------------------------------- saves
+// save.js writes every save to localStorage and IndexedDB; saves.latest is the newest valid copy.
+const saveInd = new SaveIndicator(saves);
+let blockWarned = false;
+saves.onChange = (st, saved) => {
+  saveInd.update(st, saved);
+  if (st === 'blocked' && !blockWarned && state.phase === 'play') {
+    blockWarned = true;
+    ui.toast('hazard-sign', 'Your browser is blocking saves. Click <b>NOT SAVING</b> for a save code.', 'bad');
+  }
+};
 function readSave() {
   if (FRESH) return null;
   if (params.get('save') === 'late') return lateSave();
-  try { const s = JSON.parse(store.get(SAVE_KEY) || 'null'); return s && s.meta ? s : null; } catch { return null; }
+  return saves.latest || null;
 }
+let saveT = 0;
 function save() {
   const g = state.game;
-  if (!g || state.phase !== 'play' || !state.saveEnabled) return;
+  if (!g || state.phase !== 'play' || !state.saveEnabled) return null;
+  saveT = 0;
   g.touch(Date.now());
-  store.set(SAVE_KEY, JSON.stringify(g.toJSON()));
+  let data;
+  try { data = g.toJSON(); } catch { return null; }
+  return saves.write(data);
 }
+const saveInfo = () => ({ status: saves.status, lastSaved: saves.lastSaved });
+const codes = new SaveCodes({ ui, audio, saves, game: () => state.game, load: (obj) => { state.saveEnabled = true; continueGame(obj); } });
 
 // A debug save on world 3 with a decent rig (?save=late, for screenshots and the smoke test).
 function lateSave() {
@@ -82,7 +101,7 @@ function lateSave() {
 }
 
 // ---------------------------------------------------------------- flow
-function begin(game, { first = false, offline = 0 } = {}) {
+function begin(game, { first = false, offline = 0, recovered = null } = {}) {
   state.game = game;
   state.phase = 'play';
   scene.setGame(game);
@@ -91,28 +110,31 @@ function begin(game, { first = false, offline = 0 } = {}) {
   ui.setPhase(game.phase);
   acc = 0;
   if (first) ui.modals.intro(game.meta.planet, { first: true });
+  if (recovered) ui.modals.haul(recovered, () => ui.refreshBase(true));
   if (offline > 0) ui.modals.offline(offline.credits ?? offline, offline.secs ?? 0);
   save();
 }
 
 function newGame() {
-  state.game = null; // nothing to save until the new game begins
-  store.del(SAVE_KEY);
+  state.game = null; // nothing to save until the new game begins (that save replaces the old one)
   ui.modals.close();
   const g = new Game({ seed: SEED ?? undefined });
   g.touch(Date.now());
   begin(g, { first: true });
 }
 
-function continueGame() {
-  const s = readSave();
+// A save taken mid-dive banks that dive on load (Game.fromJSON -> bankDive): shown as a recovered haul.
+const worthShowing = (h) => !!h && (h.total > 0 || h.artifacts.length > 0 || h.fossils.length > 0 || h.coreDamage > 0);
+function continueGame(obj) {
+  const s = obj || readSave();
   ui.modals.close();
   if (!s) { newGame(); return; }
-  const g = Game.fromJSON(s);
+  let g;
+  try { g = Game.fromJSON(s); } catch { newGame(); return; }
   const last = g.meta.lastSeen || 0;
   const credits = last ? g.idleEarnings(Date.now()) : 0;
   g.touch(Date.now());
-  begin(g, { offline: credits > 0 ? { credits, secs: (Date.now() - last) / 1000 } : 0 });
+  begin(g, { offline: credits > 0 ? { credits, secs: (Date.now() - last) / 1000 } : 0, recovered: worthShowing(g.recovered) ? g.recovered : null });
 }
 
 function showTitle() {
@@ -121,9 +143,10 @@ function showTitle() {
   const s = readSave();
   let info = '';
   if (s) {
-    const m = s.meta;
+    let m = s.meta;
+    try { m = Game.fromJSON(s).meta; } catch { /* show the raw numbers */ }
     const p = PLANETS[m.planet | 0] || PLANETS[0];
-    info = `${p.name}, dive ${(m.totalDives | 0) + 1}, $${Math.floor(m.credits || 0).toLocaleString('en-US')}`;
+    info = `${p.name}, dive ${(m.totalDives | 0) + 1}, $${Math.floor(m.credits || 0).toLocaleString('en-US')}${s.dive ? ' + last dive' : ''}`;
   }
   ui.modals.title({ save: !!s, info });
 }
@@ -133,7 +156,7 @@ function dive() {
   if (!g || g.phase !== 'base' || ui.modals.open || state.pendingHaul) return false;
   releaseAll();
   const ok = g.startDive();
-  if (ok) { ui.setPhase('dive'); ui.nextTip(); }
+  if (ok) { ui.setPhase('dive'); ui.nextTip(); save(); }
   else audio.ui('deny');
   return ok;
 }
@@ -246,7 +269,7 @@ for (const t of ['pointerup', 'pointercancel']) canvas.addEventListener(t, () =>
 const KEYDIR = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', ArrowDown: 'down', KeyS: 'down', ArrowUp: 'up', KeyW: 'up' };
 document.addEventListener('keydown', (ev) => {
   audio.unlock();
-  if (ev.target?.tagName === 'INPUT') return;
+  if (ev.target?.tagName === 'INPUT' || ev.target?.tagName === 'TEXTAREA') return;
   if (ev.code === 'KeyM') { toggleMute(); return; }
   if (ui.modals.open) {
     if (ev.code === 'Escape') { ev.preventDefault(); ui.modals.escape(); }
@@ -290,11 +313,16 @@ document.addEventListener('click', (ev) => {
     case 'bomb': if (!bomb()) audio.ui('deny'); break;
     case 'launch': launch(); break;
     case 'codex': if (state.phase === 'play' && !(state.game?.phase === 'dive')) { ui.codexSeen = state.game.meta.artifacts.length + state.game.meta.fossils.length; ui.modals.codex(); } else if (state.game?.phase === 'dive') ui.toast('open-book', 'The codex opens at base.', 'info'); break;
-    case 'settings': if (ui.modals.current?.kind !== 'title') { releaseAll(); ui.modals.close(); ui.modals.settings(); } break;
+    case 'settings': if (ui.modals.current?.kind !== 'title') { releaseAll(); ui.modals.close(); ui.modals.settings(saveInfo()); } break;
+    case 'savehelp': if (state.phase === 'play') { releaseAll(); ui.modals.close(); ui.modals.saveHelp(saveInfo()); } break;
+    case 'export': audio.ui('click'); codes.exportCode(); break;
+    case 'copy-code': codes.copyBox(); break;
+    case 'import': audio.ui('click'); ui.modals.close(); ui.modals.importCode(); break;
+    case 'import-go': codes.importCode(); break;
     case 'mute': toggleMute(); break;
     case 'credits': ui.modals.credits(); break;
     case 'reset':
-      ui.modals.confirmNew(() => { state.saveEnabled = false; store.del(SAVE_KEY); location.href = location.pathname; }, () => {});
+      ui.modals.confirmNew(async () => { state.saveEnabled = false; await saves.clear(); location.href = location.pathname; }, () => {});
       break;
     default: break;
   }
@@ -329,7 +357,6 @@ window.addEventListener('resize', fit);
 // ---------------------------------------------------------------- loop
 let last = performance.now();
 let acc = 0;
-let saveT = 0;
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
@@ -349,7 +376,8 @@ function frame(now) {
     }
     if (n >= cap) acc = 0;
     saveT += dt;
-    if (saveT > 10) { saveT = 0; save(); }
+    if (saveT > (g.phase === 'dive' ? 3 : 5)) save(); // a dive's haul so far is in every save
+
   }
   ui.frame();
   scene.update(dt);
@@ -357,10 +385,10 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
-document.addEventListener('visibilitychange', () => {
+// Back on the tab (or back from the browser's page cache): pay the drones for the time away.
+function welcomeBack() {
   const g = state.game;
   if (!g || state.phase !== 'play') return;
-  if (document.hidden) { releaseAll(); save(); return; }
   const lastSeen = g.meta.lastSeen;
   const secs = (Date.now() - lastSeen) / 1000;
   const credits = secs > 30 ? g.idleEarnings(Date.now()) : 0;
@@ -370,11 +398,19 @@ document.addEventListener('visibilitychange', () => {
     else ui.toast('delivery-drone', `Drones earned <b>$${credits.toLocaleString('en-US')}</b> while you were away`, 'good');
     save();
   }
+}
+document.addEventListener('visibilitychange', () => {
+  if (!state.game || state.phase !== 'play') return;
+  if (document.hidden) { releaseAll(); save(); return; }
+  welcomeBack();
 });
-window.addEventListener('pagehide', save);
+window.addEventListener('pagehide', () => { save(); });
+window.addEventListener('beforeunload', () => { save(); });
+window.addEventListener('pageshow', (ev) => { if (ev.persisted) welcomeBack(); });
+window.addEventListener('freeze', () => { save(); });
 
 // ---------------------------------------------------------------- boot
-await document.fonts.ready.catch(() => {});
+await Promise.all([document.fonts.ready.catch(() => {}), saves.load().catch(() => null)]);
 const boot = new Game({ seed: SEED ?? 1 });
 scene.setGame(boot);
 ui.setGame(boot);
@@ -390,7 +426,7 @@ requestAnimationFrame(frame);
 // Hooks for the browser smoke test (tests/smoke.mjs). Keep these.
 window.__pw = {
   get game() { return state.game || boot; },
-  state, start: newGame, cont: continueGame, dive, buy, buyPerk, surface, bomb, launch, ui, scene, audio,
+  state, saves, save, codes, start: newGame, cont: () => continueGame(), dive, buy, buyPerk, surface, bomb, launch, ui, scene, audio,
   setInput: (dir) => state.game?.setInput(dir),
 };
 document.body.dataset.ready = '1';
