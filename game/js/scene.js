@@ -1442,59 +1442,127 @@ export class Scene {
     ctx.fillStyle = halftone(ctx, P.dark, 0.55, k, ANGLE.dark, 2.4);
     ctx.beginPath(); ctx.arc(c.cx, c.cy, R + 5, 0, TAU); ctx.fill();
     ctx.restore();
-    // the core sphere
+    // The core breaks apart as it loses HP: cracks grow out from the heart one by one, each finished
+    // crack splits the sphere into plates that drift apart, and molten light shows through the gaps.
+    const SR = R * 0.95;
+    const cracks = c.cracks, n = cracks.length;
+    const prog = cracked ? n : Math.pow(dmg, 0.8) * n * 1.08; // cracks are fully grown at ~93% damage
+    const kick = this.coreHitT < 0.15 ? 1 - this.coreHitT / 0.15 : 0;
+    const full = [];
+    for (let j = 0; j < n; j++) if (prog >= j + 1) full.push(j);
+    // 1. the molten interior, seen through every gap
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
     ctx.fillStyle = P.paper;
-    ctx.beginPath(); ctx.arc(c.cx, c.cy, R * 0.95 + 1.5, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(c.cx, c.cy, SR + 1.5, 0, TAU); ctx.fill();
+    ctx.fillStyle = mixHex(P.paper, '#ffffff', 0.6 + 0.3 * pulse);
+    ctx.beginPath(); ctx.arc(c.cx, c.cy, SR, 0, TAU); ctx.fill();
     ctx.globalCompositeOperation = 'multiply';
-    ctx.fillStyle = P.a;
-    ctx.beginPath(); ctx.arc(c.cx, c.cy, R * 0.95, 0, TAU); ctx.fill();
-    ctx.save();
-    ctx.beginPath(); ctx.arc(c.cx, c.cy, R * 0.95, 0, TAU); ctx.clip();
-    ctx.fillStyle = halftone(ctx, P.b, 0.75, k, ANGLE.b, 3);
-    ctx.beginPath(); ctx.arc(c.cx + R * 0.45, c.cy + R * 0.4, R * 0.95, 0, TAU); ctx.fill();
-    ctx.fillStyle = halftone(ctx, P.b, 0.3, k, ANGLE.b, 3);
-    ctx.beginPath(); ctx.arc(c.cx + R * 0.25, c.cy + R * 0.2, R * 0.95, 0, TAU); ctx.fill();
+    ctx.fillStyle = halftone(ctx, P.a, 0.35 - dmg * 0.2, k, ANGLE.a, 2);
+    ctx.beginPath(); ctx.arc(c.cx, c.cy, SR, 0, TAU); ctx.fill();
     ctx.restore();
-    // concentric strata on the sphere
-    ctx.strokeStyle = rgba(P.dark, 0.5); ctx.lineWidth = 0.8;
-    for (let i = 1; i <= 3; i++) { ctx.beginPath(); ctx.arc(c.cx, c.cy, R * 0.95 * (i / 4) + pulse * 0.6, 0, TAU); ctx.stroke(); }
-    // white-hot heart
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.fillStyle = P.paper;
-    const hr = R * (0.3 + 0.05 * pulse + dmg * 0.12);
-    ctx.fill(blobPath(c.cx - R * 0.12, c.cy - R * 0.12, hr, 9, 3, 0.12));
-    ctx.globalCompositeOperation = 'multiply';
-    ctx.fillStyle = halftone(ctx, P.a, 0.25, k, ANGLE.a, 2.2);
-    ctx.fill(blobPath(c.cx - R * 0.12, c.cy - R * 0.12, hr, 9, 3, 0.12));
-    ctx.restore();
-    // cracks: glowing paper fissures
-    const n = Math.round(dmg * c.cracks.length);
+    // 2. the plates (one whole sphere until the first crack reaches the rim)
+    const ang = (j) => { const e = cracks[j][cracks[j].length - 1]; return Math.atan2(e[1], e[0]); };
+    full.sort((a, b) => ang(a) - ang(b));
+    const sep = full.length >= 2 ? SR * (0.05 + 0.2 * Math.pow(cracked ? 1 : dmg, 1.3)) + kick * 2.2 : 0;
+    const plates = [];
+    if (full.length < 2) plates.push({ path: null, dx: 0, dy: 0, rot: 0 });
+    else {
+      for (let i = 0; i < full.length; i++) {
+        const A = cracks[full[i]], B = cracks[full[(i + 1) % full.length]];
+        const a0 = ang(full[i]); let a1 = ang(full[(i + 1) % full.length]);
+        if (a1 <= a0) a1 += TAU;
+        const path = new Path2D();
+        path.moveTo(c.cx, c.cy);
+        for (const [u, v] of A) path.lineTo(c.cx + u * SR, c.cy + v * SR);
+        path.arc(c.cx, c.cy, SR, a0, a1);
+        for (let q = B.length - 1; q >= 0; q--) path.lineTo(c.cx + B[q][0] * SR, c.cy + B[q][1] * SR);
+        path.closePath();
+        const mid = (a0 + a1) / 2;
+        const wob = 0.6 + 0.4 * hash2(full[i], 5, 11);
+        plates.push({ path, dx: Math.cos(mid) * sep * wob, dy: Math.sin(mid) * sep * wob, rot: (hash2(full[i], 9, 3) - 0.5) * 0.06 * dmg });
+      }
+    }
+    const shade = () => {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = P.paper;
+      ctx.beginPath(); ctx.arc(c.cx, c.cy, SR, 0, TAU); ctx.fill();
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = P.a;
+      ctx.beginPath(); ctx.arc(c.cx, c.cy, SR, 0, TAU); ctx.fill();
+      ctx.fillStyle = halftone(ctx, P.b, 0.75, k, ANGLE.b, 3);
+      ctx.beginPath(); ctx.arc(c.cx + R * 0.45, c.cy + R * 0.4, SR, 0, TAU); ctx.fill();
+      ctx.fillStyle = halftone(ctx, P.b, 0.3, k, ANGLE.b, 3);
+      ctx.beginPath(); ctx.arc(c.cx + R * 0.25, c.cy + R * 0.2, SR, 0, TAU); ctx.fill();
+      ctx.strokeStyle = rgba(P.dark, 0.5); ctx.lineWidth = 0.8;
+      for (let i = 1; i <= 3; i++) { ctx.beginPath(); ctx.arc(c.cx, c.cy, SR * (i / 4) + pulse * 0.6, 0, TAU); ctx.stroke(); }
+      // the white-hot heart, swelling as the core weakens
+      const hr = R * (0.3 + 0.05 * pulse + dmg * 0.12);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = P.paper;
+      ctx.fill(blobPath(c.cx - R * 0.12, c.cy - R * 0.12, hr, 9, 3, 0.12));
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = halftone(ctx, P.a, 0.25, k, ANGLE.a, 2.2);
+      ctx.fill(blobPath(c.cx - R * 0.12, c.cy - R * 0.12, hr, 9, 3, 0.12));
+    };
+    for (const pl of plates) {
+      ctx.save();
+      ctx.translate(c.cx + pl.dx, c.cy + pl.dy); ctx.rotate(pl.rot); ctx.translate(-c.cx, -c.cy);
+      ctx.save();
+      if (pl.path) ctx.clip(pl.path); else { ctx.beginPath(); ctx.arc(c.cx, c.cy, SR, 0, TAU); ctx.clip(); }
+      shade();
+      ctx.restore();
+      // a heavy ink edge on every plate, so the split reads at a glance
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.strokeStyle = P.dark; ctx.lineWidth = pl.path ? 1.8 : 1.4; ctx.lineJoin = 'round';
+      if (pl.path) ctx.stroke(pl.path); else { ctx.beginPath(); ctx.arc(c.cx, c.cy, SR, 0, TAU); ctx.stroke(); }
+      ctx.restore();
+    }
+    // 3. cracks still growing: wide, jagged, lit from inside, with side branches
     ctx.save();
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    for (let j = 0; j < c.cracks.length; j++) {
-      const part = clamp(dmg * c.cracks.length - j, 0, 1);
-      if (part <= 0) break;
-      const cr = c.cracks[j];
+    for (let j = 0; j < n; j++) {
+      const part = clamp(prog - j, 0, 1);
+      if (part <= 0 || part >= 1) continue;
+      const cr = cracks[j];
       const m = Math.max(2, Math.ceil(cr.length * part));
       const path = new Path2D();
-      for (let s = 0; s < m; s++) {
-        const [u, v] = cr[s];
-        const px = c.cx + u * R * 1.05, py = c.cy + v * R * 1.05;
-        if (s === 0) path.moveTo(px, py); else path.lineTo(px, py);
+      for (let q = 0; q < m; q++) {
+        const [u, v] = cr[q];
+        if (q === 0) path.moveTo(c.cx + u * SR, c.cy + v * SR); else path.lineTo(c.cx + u * SR, c.cy + v * SR);
+        if (q > 0 && q < m - 1 && hash2(j, q, 21) > 0.45) { // a branch
+          const a = Math.atan2(v, u) + (hash2(j, q, 22) > 0.5 ? 0.9 : -0.9);
+          const L = SR * (0.12 + 0.12 * hash2(j, q, 23)) * part;
+          path.lineTo(c.cx + u * SR + Math.cos(a) * L, c.cy + v * SR + Math.sin(a) * L);
+          path.moveTo(c.cx + u * SR, c.cy + v * SR);
+        }
       }
+      // a wedge: wide at the heart, tapering to the tip (all the ink first, then the light)
       ctx.globalCompositeOperation = 'multiply';
-      ctx.strokeStyle = P.dark; ctx.lineWidth = 3.2; ctx.stroke(path);
+      ctx.strokeStyle = P.dark; ctx.lineWidth = 2; ctx.stroke(path); // the branches
+      for (const pass of [0, 1]) {
+        for (let q = 1; q < m; q++) {
+          const [u0, v0] = cr[q - 1], [u1, v1] = cr[q];
+          const w = 1 - (q - 1) / m;
+          ctx.beginPath(); ctx.moveTo(c.cx + u0 * SR, c.cy + v0 * SR); ctx.lineTo(c.cx + u1 * SR, c.cy + v1 * SR);
+          if (!pass) { ctx.globalCompositeOperation = 'multiply'; ctx.strokeStyle = P.dark; ctx.lineWidth = 3 + w * (4 + dmg * 3); }
+          else { ctx.globalCompositeOperation = 'source-over'; ctx.strokeStyle = mixHex(P.paper, '#ffffff', 0.7); ctx.lineWidth = 1 + w * (2.2 + pulse) + kick; }
+          ctx.stroke();
+        }
+      }
       ctx.globalCompositeOperation = 'source-over';
-      ctx.strokeStyle = mixHex(P.paper, '#ffffff', 0.5); ctx.lineWidth = 1.2 + pulse * 0.5; ctx.stroke(path);
+      ctx.strokeStyle = mixHex(P.paper, '#ffffff', 0.7); ctx.lineWidth = 0.9; ctx.stroke(path);
     }
-    void n;
-    ctx.restore();
-    ctx.save();
-    ctx.globalCompositeOperation = 'multiply';
-    ctx.strokeStyle = P.dark; ctx.lineWidth = 1.4;
-    ctx.beginPath(); ctx.arc(c.cx, c.cy, R * 0.95, 0, TAU); ctx.stroke();
+    // glowing seams along the open gaps
+    if (full.length >= 2) {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.strokeStyle = rgba('#ffffff', 0.6 + 0.35 * pulse); ctx.lineWidth = 1 + sep * 0.35;
+      for (const j of full) {
+        ctx.beginPath();
+        cracks[j].forEach(([u, v], q) => (q ? ctx.lineTo(c.cx + u * SR, c.cy + v * SR) : ctx.moveTo(c.cx, c.cy)));
+        ctx.stroke();
+      }
+    }
     ctx.restore();
     // HP label
     if (!cracked) {
@@ -2097,7 +2165,7 @@ function makeCracks(seed) {
     const pts = [[Math.cos(a) * r, Math.sin(a) * r]];
     while (r < 0.98) {
       r += 0.12 + hash2(j, pts.length, seed) * 0.12;
-      a += (hash2(pts.length, j, seed + 3) - 0.5) * 0.6;
+      a += (hash2(pts.length, j, seed + 3) - 0.5) * 0.32;
       pts.push([Math.cos(a) * Math.min(r, 1), Math.sin(a) * Math.min(r, 1)]);
     }
     out.push(pts);
