@@ -267,7 +267,7 @@ export class Scene {
     k.burst = true;
     const { x, y, R } = k;
     // the shards: wedges of the sphere cut along jittered angles, with a jagged rim
-    const n = 15;
+    const n = 22;
     const cuts = [];
     for (let i = 0; i < n; i++) cuts.push((i / n) * TAU + (hash2(i, k.seed, 3) - 0.5) * 0.25);
     for (let i = 0; i < n; i++) {
@@ -283,7 +283,7 @@ export class Scene {
       let mx = 0, my = 0;
       for (const [px, py] of pts) { mx += px; my += py; }
       mx /= pts.length; my /= pts.length;
-      const sp = 110 + hash2(i, k.seed, 6) * 150;
+      const sp = 170 + hash2(i, k.seed, 6) * 230;
       k.shards.push({
         x: x + mx, y: y + my, pts: pts.map(([px, py]) => [px - mx, py - my]),
         vx: Math.cos(am) * sp, vy: Math.sin(am) * sp - 120 - hash2(i, k.seed, 7) * 60,
@@ -291,7 +291,7 @@ export class Scene {
       });
     }
     // small inner fragments
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 30; i++) {
       const a = hash2(i, k.seed, 11) * TAU, s = R * (0.08 + hash2(i, k.seed, 12) * 0.1), sp = 160 + hash2(i, k.seed, 13) * 200;
       k.shards.push({ x, y, pts: [[-s, -s * 0.6], [s, -s * 0.8], [s * 0.4, s]], vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 90, r: a, vr: (hash2(i, k.seed, 14) - 0.5) * 16, ink: i % 2 ? 'b' : 'dark', life: 1 + hash2(i, k.seed, 15) * 0.6 });
     }
@@ -299,8 +299,8 @@ export class Scene {
     this.ring(x + MIS[0] * 3, y + MIS[1] * 3, P.b, 300, 0.85, 6);
     this.ring(x, y, P.dark, 620, 0.45, 2.5);
     this.particles.push({ k: 'ring', x, y, r: R, vr: 150, color: P.a, life: 1.2, max: 1.2, w: 3 });
-    for (let i = 0; i < 46; i++) this.chip(x + (Math.random() - 0.5) * R, y + (Math.random() - 0.5) * R, [P.a, P.b, P.dark, P.ab][i % 4], 4.5, 1.4);
-    for (let i = 0; i < 10; i++) this.puff(x + (Math.random() - 0.5) * R * 2.4, y + (Math.random() - 0.3) * R * 1.4, 10 + Math.random() * 10, i % 2 ? P.a : P.b, 1.1);
+    for (let i = 0; i < 90; i++) this.chip(x + (Math.random() - 0.5) * R, y + (Math.random() - 0.5) * R, [P.a, P.b, P.dark, P.ab][i % 4], 4.5, 1.4);
+    for (let i = 0; i < 18; i++) this.puff(x + (Math.random() - 0.5) * R * 2.4, y + (Math.random() - 0.3) * R * 1.4, 10 + Math.random() * 10, i % 2 ? P.a : P.b, 1.1);
     this.white = 0;
   }
 
@@ -324,7 +324,7 @@ export class Scene {
     const u = clamp((k.t - CRACK.freeze) / (CRACK.dur - CRACK.freeze), 0, 1);
     const zoom = 1 + 0.12 * (1 - Math.pow(1 - u, 3));
     const st = Math.max(0, k.t - CRACK.freeze);
-    const amp = k.burst ? 11 * Math.exp(-st * 3.4) : 1.5;
+    const amp = k.burst ? 16 * Math.exp(-st * 3) : 2 + 2 * clamp(k.t / CRACK.freeze, 0, 1);
     const sx = amp * (Math.sin(this.t * 71) * 0.6 + Math.sin(this.t * 43 + 1) * 0.4);
     const sy = amp * (Math.sin(this.t * 59 + 2) * 0.6 + Math.sin(this.t * 37) * 0.4);
     return { zoom, sx, sy, fx: k.x, fy: k.y - this.camY };
@@ -358,6 +358,24 @@ export class Scene {
     ctx.globalCompositeOperation = 'multiply';
     ctx.fillStyle = halftone(ctx, P.dark, 0.4, kk, ANGLE.dark, 2.4);
     ctx.beginPath(); ctx.arc(x, y, R + 5, 0, TAU); ctx.fill();
+    // the blast: a white fireball that swells past the screen edges, then burns out
+    const fb = clamp(st / 0.45, 0, 1);
+    if (fb < 1) {
+      const fr = R * (1.2 + 9 * (1 - Math.pow(1 - fb, 3)));
+      const fa = 1 - fb;
+      const lightC = mixHex(P.paper, '#ffffff', 0.9);
+      const g = ctx.createRadialGradient(x, y, 0, x, y, fr);
+      g.addColorStop(0, rgba(lightC, fa));
+      g.addColorStop(0.6, rgba(lightC, fa * 0.75));
+      g.addColorStop(1, rgba(lightC, 0));
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(x, y, fr, 0, TAU); ctx.fill();
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.lineWidth = 6 * fa + 1;
+      ctx.strokeStyle = P.a; ctx.beginPath(); ctx.arc(x + MIS[0] * 3, y + MIS[1] * 3, fr * 0.92, 0, TAU); ctx.stroke();
+      ctx.strokeStyle = P.b; ctx.beginPath(); ctx.arc(x - MIS[0] * 3, y - MIS[1] * 3, fr * 0.8, 0, TAU); ctx.stroke();
+    }
     // light rays wheeling out of the heart: alternating ink wedges, halftone
     const rayA = clamp(st / 0.12, 0, 1) * fade;
     if (rayA > 0.02) {
@@ -1408,11 +1426,60 @@ export class Scene {
       ctx.restore();
     }
     this.drawCoreBody(ctx, d);
+    this.drawCoreLight(ctx, dmg);
     if (dmg > 0.5 && live > 0 && Math.random() < dmg * 0.5) {
       const R = coreRadius(c), cr = c.cracks[(Math.random() * c.cracks.length) | 0];
       const [u, v] = cr[cr.length - 1];
       this.spark(c.cx + u * R, c.cy + v * R, Math.random() < 0.5 ? this.pal.paper : this.pal.a, 0.5 + dmg * 0.6);
     }
+    ctx.restore();
+  }
+
+  // Light slipping out of the core: beams from every crack that has reached the rim, longer,
+  // wider and brighter as the core weakens, flickering with each hit, plus a bloom over the sphere.
+  drawCoreLight(ctx, dmg) {
+    const c = this.core, P = this.pal, t = this.t;
+    if (!c || dmg <= 0.02) return;
+    const R = coreRadius(c), SR = R * 0.95, n = c.cracks.length;
+    const prog = Math.pow(dmg, 0.8) * n * 1.08;
+    const hit = this.coreHitT < 0.18 ? 1 - this.coreHitT / 0.18 : 0;
+    const light = mixHex(P.paper, '#ffffff', 0.85);
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    for (let j = 0; j < n; j++) {
+      const part = clamp(prog - j, 0, 1);
+      if (part < 0.75) continue; // the crack has to reach the rim before light gets out
+      const cr = c.cracks[j], [u, v] = cr[cr.length - 1];
+      const a = Math.atan2(v, u);
+      const flick = 0.75 + 0.25 * Math.sin(t * (9 + j) + j * 2.1) + hit * 0.5;
+      const len = SR * (0.5 + 2.6 * dmg * dmg) * flick * ((part - 0.75) / 0.25);
+      const w = 0.07 + 0.16 * dmg;
+      const x0 = c.cx + Math.cos(a) * SR * 0.9, y0 = c.cy + Math.sin(a) * SR * 0.9;
+      const g = ctx.createLinearGradient(x0, y0, x0 + Math.cos(a) * len, y0 + Math.sin(a) * len);
+      g.addColorStop(0, rgba(light, 0.9));
+      g.addColorStop(0.35, rgba(light, 0.45 * (0.6 + dmg * 0.4)));
+      g.addColorStop(1, rgba(light, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(c.cx + Math.cos(a - w * 0.5) * SR * 0.85, c.cy + Math.sin(a - w * 0.5) * SR * 0.85);
+      ctx.lineTo(c.cx + Math.cos(a - w) * (SR + len), c.cy + Math.sin(a - w) * (SR + len));
+      ctx.lineTo(c.cx + Math.cos(a + w) * (SR + len), c.cy + Math.sin(a + w) * (SR + len));
+      ctx.lineTo(c.cx + Math.cos(a + w * 0.5) * SR * 0.85, c.cy + Math.sin(a + w * 0.5) * SR * 0.85);
+      ctx.closePath(); ctx.fill();
+      // an ink fringe on each beam, so it prints instead of glowing like a screen
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = halftone(ctx, P.a, 0.18 * dmg, this.k, ANGLE.a, 2.4);
+      ctx.fill();
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    // bloom: the whole core brightens toward white as it nears breaking
+    const bloom = Math.pow(dmg, 2) * (0.55 + 0.2 * Math.sin(t * (5 + dmg * 10))) + hit * 0.25 * dmg;
+    const rg = ctx.createRadialGradient(c.cx, c.cy, SR * 0.1, c.cx, c.cy, SR * (1.2 + dmg * 0.8));
+    rg.addColorStop(0, rgba(light, Math.min(0.85, bloom)));
+    rg.addColorStop(0.55, rgba(light, Math.min(0.5, bloom * 0.5)));
+    rg.addColorStop(1, rgba(light, 0));
+    ctx.fillStyle = rg;
+    ctx.beginPath(); ctx.arc(c.cx, c.cy, SR * (1.2 + dmg * 0.8), 0, TAU); ctx.fill();
     ctx.restore();
   }
 
@@ -2123,7 +2190,7 @@ export class Scene {
 }
 
 // The core crack sequence timing (seconds): hit-stop, then the whole sequence until the modal.
-const CRACK = { freeze: 0.12, dur: 2.1 };
+const CRACK = { freeze: 0.16, dur: 2.3 };
 // The drawn radius of the core sphere for a core block (same formula as drawCore).
 const coreRadius = (c) => Math.min(Math.max(c.w, c.h) * 0.42, c.h * 0.5 + 18);
 
