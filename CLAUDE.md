@@ -32,7 +32,7 @@ This repo is one small game made from the studio web template (`MiBingy/web-game
 - Small commits with plain messages. PR description: what changed, how it was verified (paste the playtest output).
 
 ## Starting a new game from this template
-- The template ships a tiny sample game, "Slime Smack". Everything marked `SAMPLE` is meant to be replaced: `data.js`, `logic.js`, `bot.js`, the play parts of `scene.js`, `index.html` and `main.js`, the checks in `tests/`, and `tools/cover.html`.
+- This game replaced the template's sample game. `tools/check_sample.mjs` (the first step of `verify.sh`) fails the build if the sample's name or a `SAMPLE` marker comes back.
 - Keep the frame: top bar, stage panel, modal, tooltip, toasts, `style.css` base styles, `window.__pw`, `serve.mjs`, `verify.sh`, `ship.sh`, the workflows.
 - Icons face all sorts of ways. Declare each creature or vehicle icon's `FACING` in `data.js` (check it by eye) and mirror or rotate so the pod points its drill where it drills and every worm looks at the pod, in the scene, the UI and the cover. The playtest checks every character declares it.
 - Pocket Warband (`MiBingy/pocket-warband`) is the full reference game: shop, synergies, battle scene with projectiles and bosses, modals.
