@@ -67,6 +67,9 @@ export class Scene {
     this.lastDrill = 0;
     this.heatCool = 0;
     this.coreCool = 0;
+    this.coreHitT = 0;      // seconds since the last core hit (tremor)
+    this.crack = null;      // the core crack sequence (startCrack), drawn over the last dive
+    this.crackHold = null;  // () => bool: keep showing the cracked chamber after the sequence (a modal is up)
     this.palKey = -1;
     this.pal = palette();
     this.caches = {};
@@ -213,21 +216,24 @@ export class Scene {
             const y = d ? (cx(d.y) + cx(pod.y)) / 2 : this.core ? this.core.cy : 0;
             this.spark(x, y, P.a, 1.6); this.spark(x, y, P.paper, 1.6);
             this.shake = Math.max(this.shake, 1.2);
+            // build-up: the more damaged the core, the more it sheds and trembles
+            const dmg = e.max ? clamp(1 - e.hp / e.max, 0, 1) : 0;
+            const c = this.core;
+            if (c) {
+              const R = coreRadius(c);
+              const n = Math.round(1 + dmg * 4);
+              for (let i = 0; i < n; i++) {
+                const a = -Math.PI * (0.1 + Math.random() * 0.8);
+                this.chip(c.cx + Math.cos(a) * R, c.cy + Math.sin(a) * R, i % 2 ? P.a : P.dark, 0.8 + dmg, 0.7);
+              }
+              if (dmg > 0.6 && Math.random() < dmg - 0.4) this.puff(c.cx + (Math.random() - 0.5) * R, c.cy - R * 0.8, 4 + dmg * 4, P.a, 0.5);
+              this.shake = Math.max(this.shake, 0.8 + dmg * 2.2);
+            }
+            this.coreHitT = 0;
           }
           break;
         }
-        case 'core-crack': {
-          const c = this.core;
-          const x = c ? c.cx : 240, y = c ? c.cy : this.camY + 200;
-          this.ring(x, y, P.a, 420, 1.1, 8);
-          this.ring(x, y, P.b, 300, 0.9, 5);
-          this.ring(x, y, P.dark, 200, 0.7, 3);
-          for (let i = 0; i < 50; i++) this.chip(x, y, [P.a, P.b, P.dark, P.ab][i % 4], 5, 1.6);
-          this.white = 1;
-          this.shake = 14;
-          this.float(x, y - 30, 'CORE CRACKED', 'record big', P.a);
-          break;
-        }
+        case 'core-crack': this.startCrack(); break;
         case 'launch': case 'win': this.white = 1; this.caches = {}; break;
         case 'buy': this.caches.baseKey = null; break;
         case 'drone-income':
@@ -239,6 +245,181 @@ export class Scene {
         default: break;
       }
     }
+  }
+
+  // ---------- the core crack sequence ----------
+  // t 0..FREEZE: hit-stop (the world holds, the core swells white-hot, a paper then ink flash);
+  // then the burst: shockwave rings in both inks, the core splits into shards that fly out with
+  // spin and gravity, light rays wheel out of the exposed heart, the shake decays and the camera
+  // pushes in slowly. At DUR the chamber is calm, ready for the CORE CRACKED modal.
+  startCrack() {
+    const c = this.core, d = this.game?.dive || this.game?.lastDive;
+    const x = c ? c.cx : VIEW_W / 2, y = c ? c.cy : this.camY + VIEW_H * 0.6;
+    const R = c ? coreRadius(c) : 28;
+    this.crack = { t: 0, x, y, R, burst: false, shards: [], seed: (d?.seed || 7) % 997, cam: this.camY };
+    this.particles = this.particles.filter((p) => p.k !== 'spark');
+  }
+  crackActive() { return !!this.crack && this.crack.t < CRACK.dur; }
+  crackMs() { return Math.round(CRACK.dur * 1000); }
+
+  burstCrack() {
+    const k = this.crack, P = this.pal;
+    k.burst = true;
+    const { x, y, R } = k;
+    // the shards: wedges of the sphere cut along jittered angles, with a jagged rim
+    const n = 15;
+    const cuts = [];
+    for (let i = 0; i < n; i++) cuts.push((i / n) * TAU + (hash2(i, k.seed, 3) - 0.5) * 0.25);
+    for (let i = 0; i < n; i++) {
+      const a0 = cuts[i], a1 = i === n - 1 ? cuts[0] + TAU : cuts[i + 1];
+      const am = (a0 + a1) / 2;
+      const rin = R * (0.12 + hash2(i, k.seed, 4) * 0.3);
+      const pts = [[Math.cos(am) * rin, Math.sin(am) * rin]];
+      for (let j = 0; j <= 3; j++) {
+        const a = a0 + ((a1 - a0) * j) / 3;
+        const rr = R * (0.9 + hash2(i, j, k.seed) * 0.14);
+        pts.push([Math.cos(a) * rr, Math.sin(a) * rr]);
+      }
+      let mx = 0, my = 0;
+      for (const [px, py] of pts) { mx += px; my += py; }
+      mx /= pts.length; my /= pts.length;
+      const sp = 110 + hash2(i, k.seed, 6) * 150;
+      k.shards.push({
+        x: x + mx, y: y + my, pts: pts.map(([px, py]) => [px - mx, py - my]),
+        vx: Math.cos(am) * sp, vy: Math.sin(am) * sp - 120 - hash2(i, k.seed, 7) * 60,
+        r: 0, vr: (hash2(i, k.seed, 8) - 0.5) * 9, ink: i % 3 === 0 ? 'b' : 'a', life: 1.5 + hash2(i, k.seed, 9) * 0.5,
+      });
+    }
+    // small inner fragments
+    for (let i = 0; i < 12; i++) {
+      const a = hash2(i, k.seed, 11) * TAU, s = R * (0.08 + hash2(i, k.seed, 12) * 0.1), sp = 160 + hash2(i, k.seed, 13) * 200;
+      k.shards.push({ x, y, pts: [[-s, -s * 0.6], [s, -s * 0.8], [s * 0.4, s]], vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 90, r: a, vr: (hash2(i, k.seed, 14) - 0.5) * 16, ink: i % 2 ? 'b' : 'dark', life: 1 + hash2(i, k.seed, 15) * 0.6 });
+    }
+    this.ring(x, y, P.a, 430, 0.95, 9);
+    this.ring(x + MIS[0] * 3, y + MIS[1] * 3, P.b, 300, 0.85, 6);
+    this.ring(x, y, P.dark, 620, 0.45, 2.5);
+    this.particles.push({ k: 'ring', x, y, r: R, vr: 150, color: P.a, life: 1.2, max: 1.2, w: 3 });
+    for (let i = 0; i < 46; i++) this.chip(x + (Math.random() - 0.5) * R, y + (Math.random() - 0.5) * R, [P.a, P.b, P.dark, P.ab][i % 4], 4.5, 1.4);
+    for (let i = 0; i < 10; i++) this.puff(x + (Math.random() - 0.5) * R * 2.4, y + (Math.random() - 0.3) * R * 1.4, 10 + Math.random() * 10, i % 2 ? P.a : P.b, 1.1);
+    this.white = 0;
+  }
+
+  updateCrack(dt) {
+    const k = this.crack;
+    k.t += dt;
+    if (!k.burst && k.t >= CRACK.freeze) this.burstCrack();
+    for (const s of k.shards) {
+      s.vy += 420 * dt; s.vx *= 1 - dt * 0.6;
+      s.x += s.vx * dt; s.y += s.vy * dt; s.r += s.vr * dt;
+      s.life -= dt;
+    }
+    k.shards = k.shards.filter((s) => s.life > -0.4);
+    if (k.t >= CRACK.dur && !(this.crackHold?.())) this.crack = null;
+  }
+
+  // Camera push and shake for the sequence (applied to the whole dive view).
+  crackView() {
+    const k = this.crack;
+    if (!k) return null;
+    const u = clamp((k.t - CRACK.freeze) / (CRACK.dur - CRACK.freeze), 0, 1);
+    const zoom = 1 + 0.12 * (1 - Math.pow(1 - u, 3));
+    const st = Math.max(0, k.t - CRACK.freeze);
+    const amp = k.burst ? 11 * Math.exp(-st * 3.4) : 1.5;
+    const sx = amp * (Math.sin(this.t * 71) * 0.6 + Math.sin(this.t * 43 + 1) * 0.4);
+    const sy = amp * (Math.sin(this.t * 59 + 2) * 0.6 + Math.sin(this.t * 37) * 0.4);
+    return { zoom, sx, sy, fx: k.x, fy: k.y - this.camY };
+  }
+
+  drawCrackFx(ctx) {
+    const k = this.crack, P = this.pal, kk = this.k;
+    if (!k) return;
+    const { x, y, R } = k;
+    const F = CRACK.freeze, D = CRACK.dur;
+    ctx.save();
+    if (!k.burst) {
+      // hit-stop: the core swells, white-hot, its outline doubled in both inks
+      const u = clamp(k.t / F, 0, 1);
+      const r = R * (1 + 0.1 * u);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = P.paper;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = halftone(ctx, P.a, 0.35, kk, ANGLE.a, 2.2);
+      ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = P.a; ctx.beginPath(); ctx.arc(x + MIS[0] * 2, y + MIS[1] * 2, r + 2, 0, TAU); ctx.stroke();
+      ctx.strokeStyle = P.b; ctx.beginPath(); ctx.arc(x - MIS[0] * 2, y - MIS[1] * 2, r + 4, 0, TAU); ctx.stroke();
+      ctx.restore();
+      return;
+    }
+    const st = k.t - F;
+    const fade = 1 - clamp((k.t - (D - 0.7)) / 0.7, 0, 1);
+    // the empty socket the core sat in
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = halftone(ctx, P.dark, 0.4, kk, ANGLE.dark, 2.4);
+    ctx.beginPath(); ctx.arc(x, y, R + 5, 0, TAU); ctx.fill();
+    // light rays wheeling out of the heart: alternating ink wedges, halftone
+    const rayA = clamp(st / 0.12, 0, 1) * fade;
+    if (rayA > 0.02) {
+      ctx.globalCompositeOperation = 'multiply';
+      const n = 14, rot = st * 0.35 + k.seed;
+      for (let i = 0; i < n; i++) {
+        const a = rot + (i / n) * TAU, w = 0.07 + 0.05 * hash2(i, k.seed, 21);
+        const len = (160 + 140 * hash2(i, k.seed, 22)) * (0.6 + 0.4 * clamp(st / 0.3, 0, 1));
+        const ink = i % 2 ? 'b' : 'a';
+        ctx.fillStyle = halftone(ctx, P[ink], 0.5 * rayA, kk, ANGLE[ink], 2.6);
+        ctx.beginPath(); ctx.moveTo(x, y);
+        ctx.lineTo(x + Math.cos(a - w) * len, y + Math.sin(a - w) * len);
+        ctx.lineTo(x + Math.cos(a + w) * len, y + Math.sin(a + w) * len);
+        ctx.closePath(); ctx.fill();
+      }
+    }
+    // the exposed heart: a white-hot ember in rings of both inks that flares, breathes and settles
+    const hr = R * (0.34 + 0.3 * Math.exp(-st * 5) + 0.03 * Math.sin(st * 11)) * (0.6 + 0.4 * fade);
+    const wob = k.seed + Math.floor(st * 10);
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = halftone(ctx, P.a, 0.5 * (0.5 + 0.5 * fade), kk, ANGLE.a, 2.2);
+    ctx.beginPath(); ctx.arc(x, y, hr * 2.1, 0, TAU); ctx.fill();
+    ctx.fillStyle = halftone(ctx, P.b, 0.45 * (0.5 + 0.5 * fade), kk, ANGLE.b, 2.2);
+    ctx.beginPath(); ctx.arc(x + MIS[0] * 2, y + MIS[1] * 2, hr * 1.5, 0, TAU); ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = P.paper;
+    ctx.fill(blobPath(x, y, hr, 10, wob, 0.14));
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = halftone(ctx, P.a, 0.2, kk, ANGLE.a, 1.8);
+    ctx.fill(blobPath(x + hr * 0.18, y + hr * 0.2, hr * 0.72, 10, wob + 3, 0.14));
+    ctx.strokeStyle = P.a; ctx.lineWidth = 1.6;
+    ctx.stroke(blobPath(x + MIS[0], y + MIS[1], hr, 10, wob, 0.14));
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = P.paper;
+    star(ctx, x - hr * 0.25, y - hr * 0.25, hr * (0.35 + 0.15 * Math.sin(st * 13)));
+    // the shards
+    ctx.lineJoin = 'round';
+    for (const s of k.shards) {
+      const a = clamp(s.life / 0.4 + 1, 0, 1);
+      if (a <= 0) continue;
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.translate(s.x, s.y); ctx.rotate(s.r);
+      const path = new Path2D();
+      s.pts.forEach(([px, py], i) => (i ? path.lineTo(px, py) : path.moveTo(px, py)));
+      path.closePath();
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.strokeStyle = P.paper; ctx.lineWidth = 2.4; ctx.stroke(path);
+      ctx.fillStyle = P.paper; ctx.fill(path);
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = s.ink === 'dark' ? P.dark : P[s.ink]; ctx.fill(path);
+      if (s.ink !== 'dark') {
+        ctx.save(); ctx.clip(path);
+        const o = s.ink === 'a' ? 'b' : 'a';
+        ctx.fillStyle = halftone(ctx, P[o], 0.6, kk, ANGLE[o], 2.2);
+        ctx.fillRect(0, -30, 30, 60);
+        ctx.restore();
+      }
+      ctx.strokeStyle = P.dark; ctx.lineWidth = 0.9; ctx.stroke(path);
+      ctx.restore();
+    }
+    ctx.restore();
   }
 
   inkAt(x, y) {
@@ -296,6 +477,11 @@ export class Scene {
   // ---------- update ----------
   update(dt) {
     dt = Math.min(dt, 0.05);
+    this.coreHitT += dt;
+    if (this.crack) {
+      this.updateCrack(dt);
+      if (this.crack && this.crack.t < CRACK.freeze) { this.placeFloaters(); return; } // hit-stop: the world holds
+    }
     this.t += dt;
     this.shake = Math.max(0, this.shake - dt * 22);
     this.hurt = Math.max(0, this.hurt - dt * 2.5);
@@ -341,6 +527,7 @@ export class Scene {
     this.particles = [];
     this.trail = [];
     this.core = null;
+    this.crack = null;
     if (!d) return;
     this.startX = d.pod.x;
     this.trail = [{ x: d.pod.x, y: d.pod.y }];
@@ -392,11 +579,18 @@ export class Scene {
     ctx.globalAlpha = 1;
     ctx.fillStyle = P.paper;
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-    const sx = this.shake ? (Math.random() - 0.5) * this.shake : 0;
-    const sy = this.shake ? (Math.random() - 0.5) * this.shake : 0;
-    ctx.setTransform(k, 0, 0, k, sx * k, sy * k);
+    let sx = this.shake ? (Math.random() - 0.5) * this.shake : 0;
+    let sy = this.shake ? (Math.random() - 0.5) * this.shake : 0;
     const g = this.game;
+    const cv = this.crack && g?.lastDive ? this.crackView() : null;
+    if (cv) {
+      // the crack sequence: shake from the sequence, a slow push toward the core
+      sx = cv.sx; sy = cv.sy;
+      const z = cv.zoom;
+      ctx.setTransform(k * z, 0, 0, k * z, (cv.fx * (1 - z) + sx) * k, (cv.fy * (1 - z) + sy) * k);
+    } else ctx.setTransform(k, 0, 0, k, sx * k, sy * k);
     if (g && g.phase === 'dive' && g.dive) this.drawDive(ctx, g.dive);
+    else if (cv) this.drawDive(ctx, g.lastDive);
     else this.drawBase(ctx);
     // screen-space effects
     ctx.setTransform(k, 0, 0, k, 0, 0);
@@ -468,6 +662,7 @@ export class Scene {
     this.drawCable(ctx, d);
     this.drawCritters(ctx, d);
     this.drawPod(ctx, d);
+    if (this.crack) this.drawCrackFx(ctx);
     this.drawParticles(ctx);
     ctx.restore();
     this.drawMotes(ctx, cam, d);
@@ -1148,7 +1343,7 @@ export class Scene {
       }
     }
     ctx.restore();
-    if (this.core && this.core.y1 >= r0 - 4 && this.core.y0 <= r1 + 4) this.drawCore(ctx, d);
+    if (this.core && this.core.y1 >= r0 - 4 && this.core.y0 <= r1 + 4 && !this.crack?.burst) this.drawCore(ctx, d);
     // crack overlay on the cell being drilled
     const dr = d.pod?.drilling;
     if (dr) {
@@ -1193,7 +1388,35 @@ export class Scene {
     ctx.restore();
   }
 
+  // The core, with its build-up: it trembles while you drill it (more as it weakens), and past
+  // half damage its glow swells and its cracks spit paper sparks.
   drawCore(ctx, d) {
+    const meta = this.game?.meta, pi = d.planet ?? meta?.planet ?? 0;
+    const max = d.coreMax || meta?.coreMax?.[pi] || this.planet().core?.hp || 1;
+    const dmg = clamp(1 - (meta?.coreHp?.[pi] ?? max) / max, 0, 1);
+    const live = this.coreHitT < 0.2 ? 1 - this.coreHitT / 0.2 : 0;
+    const amp = live * (0.3 + dmg * 1.4);
+    const c = this.core;
+    ctx.save();
+    ctx.translate(Math.sin(this.t * 83) * amp, Math.cos(this.t * 67) * amp * 0.6);
+    if (dmg > 0.35) {
+      // a widening halo in both inks
+      const R = coreRadius(c), g = (dmg - 0.35) / 0.65, pulse = 0.5 + 0.5 * Math.sin(this.t * (4 + dmg * 8));
+      ctx.save(); ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = halftone(ctx, this.pal.a, 0.1 + g * 0.25 * pulse, this.k, ANGLE.a, 2.6);
+      ctx.beginPath(); ctx.arc(c.cx, c.cy, R + 46 + g * 18 + pulse * 6, 0, TAU); ctx.fill();
+      ctx.restore();
+    }
+    this.drawCoreBody(ctx, d);
+    if (dmg > 0.5 && live > 0 && Math.random() < dmg * 0.5) {
+      const R = coreRadius(c), cr = c.cracks[(Math.random() * c.cracks.length) | 0];
+      const [u, v] = cr[cr.length - 1];
+      this.spark(c.cx + u * R, c.cy + v * R, Math.random() < 0.5 ? this.pal.paper : this.pal.a, 0.5 + dmg * 0.6);
+    }
+    ctx.restore();
+  }
+
+  drawCoreBody(ctx, d) {
     const P = this.pal, k = this.k, c = this.core;
     const meta = this.game?.meta;
     const pl = this.planet();
@@ -1455,6 +1678,35 @@ export class Scene {
       ctx.fillStyle = P.paper; ctx.fillRect(0, 0, VIEW_W, VIEW_H);
       ctx.restore();
     }
+    const cr = this.crack;
+    if (cr) {
+      // crack flash: paper white on the first frames of the hit-stop, an ink-a overprint on the
+      // last ones, then a paper flash at the burst that fades fast
+      const t = cr.t, F = CRACK.freeze;
+      ctx.save();
+      if (t < F * 0.5) { ctx.globalAlpha = 0.9; ctx.fillStyle = P.paper; ctx.fillRect(0, 0, VIEW_W, VIEW_H); }
+      else if (t < F) {
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.fillStyle = halftone(ctx, P.a, 0.55, this.k, ANGLE.a, 3); ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+        // the core stays white-hot against the ink: a paper disc, outlined in both inks off register
+        const r = cr.R * 1.1, x = cr.x, y = cr.y - this.camY;
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.fillStyle = P.paper; ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = P.b; ctx.beginPath(); ctx.arc(x - MIS[0] * 3, y - MIS[1] * 3, r + 3, 0, TAU); ctx.stroke();
+        ctx.strokeStyle = P.dark; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.stroke();
+        const cracks = this.core?.cracks;
+        if (cracks) {
+          ctx.strokeStyle = P.a; ctx.lineWidth = 2; ctx.lineCap = 'round';
+          for (const crk of cracks) { ctx.beginPath(); crk.forEach(([u, v], i) => (i ? ctx.lineTo(x + u * r, y + v * r) : ctx.moveTo(x + u * r, y + v * r))); ctx.stroke(); }
+        }
+      } else {
+        const u = clamp((t - F) / 0.35, 0, 1);
+        if (u < 1) { ctx.globalAlpha = 0.8 * (1 - u) * (1 - u); ctx.fillStyle = P.paper; ctx.fillRect(0, 0, VIEW_W, VIEW_H); }
+      }
+      ctx.restore();
+    }
   }
 
   // ===== BASE (idle view behind the upgrade panel) =====
@@ -1464,7 +1716,8 @@ export class Scene {
     const pi = meta?.planet ?? 0;
     const best = meta?.bestDepth?.[pi] || 0;
     const cracked = !!meta?.cracked?.[pi];
-    const key = `base|${pi}|${best}|${cracked}|${this.k}`;
+    const g = this.game;
+    const key = `base|${pi}|${best}|${cracked}|${this.k}|${g?.meta?.dug?.[pi]?.length ?? 0}|${g?.dugVer ?? 0}|${g?.lastDive?.seed ?? 0}`;
     if (this.caches.baseKey !== key) { this.caches.base = this.paintBase(best, cracked); this.caches.baseKey = key; }
     ctx.drawImage(this.caches.base, 0, 0, VIEW_W, VIEW_H);
     const t = this.t;
@@ -1521,6 +1774,99 @@ export class Scene {
 
   safeStats() {
     try { return typeof this.game?.stats === 'function' ? this.game.stats() : null; } catch { return null; }
+  }
+
+  // The survey cutaway: every ground cell ever dug on this planet (game.dugMap) as carved tunnels,
+  // 24 columns x BASE.mapCell px centred on the rig, rows squeezed to the section's depth scale.
+  // Older tunnels print as pale knocked-out paper with a dark screen; the last dive's cells (when
+  // the scene still has game.lastDive) print solid in ink b with an off-register ink-a edge.
+  paintDugMap(c, yOf, depth, bottom) {
+    const g = this.game, P = this.pal, k = this.k;
+    const pi = g?.meta?.planet ?? 0;
+    const cols = WORLD.cols || 24, cw = BASE.mapCell;
+    const x0 = BASE.rigX - (Math.floor(cols / 2) + 0.5) * cw;
+    let bits = null;
+    try { bits = typeof g?.dugMap === 'function' ? g.dugMap(pi) : null; } catch { bits = null; }
+    const last = g?.lastDive && g.lastDive.planet === pi && g.lastDive.dugNow ? g.lastDive.dugNow : null;
+    const rowsTotal = Math.max(depth + 8, bits ? Math.ceil((bits.length * 8) / cols) : 0, last ? Math.ceil(last.length / cols) : 0);
+    const has = (x, r) => {
+      if (x < 0 || x >= cols || r < 0) return false;
+      const i = r * cols + x;
+      return !!((bits && (i >> 3) < bits.length && bits[i >> 3] & (1 << (i & 7))) || (last && last[i]));
+    };
+    const now = (x, r) => !!(last && x >= 0 && x < cols && r >= 0 && last[r * cols + x]);
+    const rh = (bottom - G0(yOf)) / Math.max(1, depth);
+    const yc = (r) => (r < depth ? yOf(r + 0.5) : bottom + (r - depth + 0.5) * Math.max(rh, 1.2));
+    const tw = 5; // tunnel width in logical px
+    const all = new Path2D(), cur = new Path2D();
+    let any = false, anyNow = false, deepest = -1;
+    const add = (path, x, r, test) => {
+      const cx = x0 + x * cw + cw / 2, cy = yc(r);
+      path.rect(cx - tw / 2, cy - tw / 2, tw, tw);
+      if (test(x + 1, r)) path.rect(cx, cy - tw / 2, cw, tw);
+      if (test(x, r + 1)) path.rect(cx - tw / 2, cy, tw, yc(r + 1) - cy);
+    };
+    for (let r = 0; r < rowsTotal; r++) {
+      for (let x = 0; x < cols; x++) {
+        if (!has(x, r)) continue;
+        any = true; deepest = Math.max(deepest, r);
+        add(all, x, r, has);
+        if (now(x, r)) { anyNow = true; add(cur, x, r, now); }
+      }
+    }
+    // the claim: a faint dashed survey frame around the 24 columns, with depth ticks every 20 m
+    c.save();
+    c.globalCompositeOperation = 'multiply';
+    c.strokeStyle = rgba(P.dark, 0.45); c.lineWidth = 0.8; c.setLineDash([3, 3]);
+    for (const xx of [x0 - 3, x0 + cols * cw + 3]) { c.beginPath(); c.moveTo(xx, G0(yOf) + 3); c.lineTo(xx, bottom - 2); c.stroke(); }
+    c.setLineDash([]);
+    c.font = `700 6px ${FONT_MONO}`; c.textBaseline = 'middle'; c.textAlign = 'right';
+    const stepM = depth * MPR > 300 ? 60 : 40;
+    for (let m = stepM; m < depth * MPR; m += stepM) {
+      const yy = yOf(m / MPR);
+      c.strokeStyle = rgba(P.dark, 0.7); c.lineWidth = 0.8;
+      c.beginPath(); c.moveTo(x0 - 6, yy); c.lineTo(x0 - 1, yy); c.stroke();
+      c.beginPath(); c.moveTo(x0 + cols * cw + 1, yy); c.lineTo(x0 + cols * cw + 6, yy); c.stroke();
+      c.fillStyle = rgba(P.dark, 0.75); c.fillText(`${m}`, x0 - 8, yy + 0.5);
+    }
+    c.restore();
+    // the entry hole under the rig, always there
+    const entry = new Path2D(); entry.rect(BASE.rigX - tw / 2, G0(yOf) - 3, tw, 5);
+    all.addPath(entry);
+    // older tunnels: dark outline (stroke under the paper knockout), pale screen inside
+    c.save();
+    c.globalCompositeOperation = 'multiply';
+    c.strokeStyle = P.dark; c.lineWidth = 2.2; c.lineJoin = 'round'; c.stroke(all);
+    c.globalCompositeOperation = 'source-over';
+    c.fillStyle = P.paper; c.fill(all);
+    c.globalCompositeOperation = 'multiply';
+    c.fillStyle = halftone(c, P.dark, 0.36, k, ANGLE.dark, 2); c.fill(all);
+    c.fillStyle = halftone(c, P.a, 0.22, k, ANGLE.a, 2.2); c.fill(all);
+    c.restore();
+    if (anyNow) {
+      // this dive: ink b, solid, its ink-a twin printed a hair off register
+      c.save();
+      c.globalCompositeOperation = 'multiply';
+      c.translate(MIS[0] * 1.2, MIS[1] * 1.2);
+      c.fillStyle = halftone(c, P.a, 0.55, k, ANGLE.a, 2); c.fill(cur);
+      c.translate(-MIS[0] * 1.2, -MIS[1] * 1.2);
+      c.fillStyle = P.b; c.fill(cur);
+      c.fillStyle = halftone(c, P.dark, 0.25, k, ANGLE.dark, 1.8); c.fill(cur);
+      c.restore();
+    }
+    // where the last dive ended: a small pod mark at its lowest cell
+    if (last) {
+      let bx = -1, br = -1;
+      for (let r = rowsTotal - 1; r >= 0 && br < 0; r--) for (let x = 0; x < cols; x++) if (now(x, r)) { bx = x; br = r; break; }
+      if (br >= 0) {
+        const px = x0 + bx * cw + cw / 2, py = yc(br);
+        c.save();
+        c.translate(px, py - 1); c.scale(0.45, 0.45);
+        drawPodShape(c, P, k * 0.45, 0, false);
+        c.restore();
+      }
+    }
+    this.dugInfo = { any, anyNow, deepest, x0, cw };
   }
 
   paintBase(best, cracked) {
@@ -1632,24 +1978,11 @@ export class Scene {
       c.stroke(top);
     }
     c.strokeStyle = P.dark; c.lineWidth = 1.2; c.stroke(mantle);
-    // side tunnels and the deepest shaft
+    // the planet's real dig history (meta.dug) as a survey cutaway, this dive's cells in ink b
     const sx = BASE.rigX;
     const bestRow = clamp((best || 0) / MPR, 0, depth);
     const shaftBot = best > 0 ? yOf(bestRow) : G + 4;
-    const tunnel = new Path2D();
-    tunnel.roundRect(sx - 4, G - 2, 8, shaftBot - G + 6, [0, 0, 4, 4]);
-    for (let i = 0; i < 7; i++) {
-      const ty = G + 10 + hash2(i, 7, 31) * (shaftBot - G - 10);
-      if (ty > shaftBot - 4 || shaftBot - G < 20) continue;
-      const len = 12 + hash2(i, 8, 31) * 40, dirn = hash2(i, 9, 31) < 0.5 ? -1 : 1;
-      tunnel.roundRect(dirn > 0 ? sx : sx - len, ty - 2.5, len, 5, 2.5);
-    }
-    c.globalCompositeOperation = 'source-over';
-    c.fillStyle = P.paper; c.fill(tunnel);
-    c.globalCompositeOperation = 'multiply';
-    c.fillStyle = halftone(c, P.b, 0.75, k, ANGLE.b, 2.2); c.fill(tunnel);
-    c.fillStyle = halftone(c, P.dark, 0.6, k, ANGLE.dark, 2.2); c.fill(tunnel);
-    c.strokeStyle = P.dark; c.lineWidth = 1; c.stroke(tunnel);
+    this.paintDugMap(c, yOf, depth, bottom);
     // core at the bottom
     const cr = BASE.coreR, ccx = BASE.coreX, ccy = BASE.coreY;
     c.globalCompositeOperation = 'source-over';
@@ -1700,9 +2033,10 @@ export class Scene {
     if (best > 0) {
       const label = `BEST ${Math.round(best)} m`;
       const w = c.measureText(label).width + 10;
-      const lx = sx + 26, ly = shaftBot;
+      const mapR = BASE.rigX + (Math.ceil((WORLD.cols || 24) / 2) - 0.5) * BASE.mapCell;
+      const lx = mapR + 12, ly = shaftBot;
       c.strokeStyle = P.dark; c.lineWidth = 1; c.setLineDash([2, 1.5]);
-      c.beginPath(); c.moveTo(sx + 5, ly); c.lineTo(lx, ly); c.stroke(); c.setLineDash([]);
+      c.beginPath(); c.moveTo(sx, ly); c.lineTo(lx, ly); c.stroke(); c.setLineDash([]);
       c.fillStyle = P.dark; c.fillRect(lx, ly - 6, w, 12);
       c.fillStyle = P.paper; c.fillText(label, lx + 5, ly + 0.5);
     }
@@ -1720,8 +2054,16 @@ export class Scene {
   }
 }
 
+// The core crack sequence timing (seconds): hit-stop, then the whole sequence until the modal.
+const CRACK = { freeze: 0.12, dur: 2.1 };
+// The drawn radius of the core sphere for a core block (same formula as drawCore).
+const coreRadius = (c) => Math.min(Math.max(c.w, c.h) * 0.42, c.h * 0.5 + 18);
+
+// The y of the ground line from a section's yOf(row) mapping.
+const G0 = (yOf) => yOf(0);
+
 // Base layout constants (logical px)
-const BASE = { ground: 112, rigX: 250, coreX: 250, coreY: 296, coreR: 54, mantle: 214 };
+const BASE = { ground: 104, rigX: 250, coreX: 250, coreY: 298, coreR: 54, mantle: 224, mapCell: 10 };
 
 // A blocky ridge silhouette filled with `fill` from `base` up.
 function ridge(c, base, top, amp, seed, fill, step = 16) {

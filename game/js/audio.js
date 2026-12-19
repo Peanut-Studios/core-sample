@@ -22,7 +22,7 @@ const DEFAULT_AMBIENT = [
 const RATE = {
   dug: 0.045, ore: 0.03, 'cargo-full': 0.8, 'fuel-cell': 0.12, crate: 0.12, fossil: 0.4, artifact: 0.6,
   gas: 0.12, heat: 0.4, hurt: 0.14, 'critter-hit': 0.09, 'critter-kill': 0.08, bomb: 0.12, fall: 0.25,
-  land: 0.12, blocked: 0.45, 'low-fuel': 1.5, 'low-hull': 2.0, 'depth-record': 1.5, 'core-hit': 0.32,
+  land: 0.12, blocked: 0.45, 'low-fuel': 1.5, 'low-hull': 2.0, 'depth-record': 1.5, 'core-hit': 0.27,
   'core-crack': 2, 'dive-start': 0.8, 'dive-end': 0.8, buy: 0.08, perk: 0.1, launch: 1.5, win: 3,
   'drone-income': 5, wreck: 1,
   'ui-click': 0.03, 'ui-deny': 0.12, 'ui-open': 0.08, 'ui-close': 0.08, 'ui-tally': 0.035, 'ui-toast': 0.25,
@@ -32,12 +32,13 @@ const RATE = {
 const TRIM = {
   dug: 1.5, ore: 2.2, 'cargo-full': 1.1, 'fuel-cell': 1.25, crate: 1.4, fossil: 1, artifact: 1, gas: 1.3, heat: 1.1,
   hurt: 1.7, 'critter-hit': 2.2, 'critter-kill': 1, bomb: 1.25, fall: 2.5, land: 1.4, blocked: 1.7, 'low-fuel': 0.9,
-  'low-hull': 0.7, 'depth-record': 0.8, 'core-hit': 1.2, 'core-crack': 1.2, 'dive-start': 0.5, 'dive-end': 0.5,
+  'low-hull': 0.7, 'depth-record': 0.8, 'core-hit': 1, 'core-crack': 1, 'dive-start': 0.5, 'dive-end': 0.5,
   buy: 1.3, perk: 1.1, launch: 1, win: 1.25, 'drone-income': 5,
   click: 9, deny: 0.4, open: 1.05, close: 1.05, tally: 12, toast: 0.9,
 };
 const MAX_VOICES = 110;
 const DEFAULT_VOLUME = 0.8;
+const MAKEUP = 1.38;
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -92,6 +93,7 @@ export class Audio {
     this._combo = 0; this._lastOre = -9;
     this._tallyN = 0; this._lastTally = -9;
     this._drill = null; this._lastDrill = -9;
+    this._tension = null; this._lastCoreHit = -9; this._hitN = 0;
     this._pad = null;
     this._timer = null;
     this._nextChord = 0; this._chordStep = 0;
@@ -125,17 +127,20 @@ export class Audio {
       let drilling = false;
       if (events && events.length) {
         const seen = {};
+        const cracking = events.some((e) => e && e.type === 'core-crack');
         for (const e of events) {
           if (!e || !e.type) continue;
+          if (e.type === 'core-hit' && cracking) continue;   // the crack is the last hit
           if (e.type === 'drill' || e.type === 'drill-start') { drilling = true; this._drillEvent(e, t); continue; }
           if (e.type === 'move' || e.type === 'critter-move') continue;
           const n = (seen[e.type] = (seen[e.type] || 0) + 1);
           if (n > (e.type === 'ore' ? 3 : 1)) continue; // no stacking within one step
-          if (e.type === 'dive-end') this._stopDrill(t);
+          if (e.type === 'dive-end') { this._stopDrill(t); this._stopTension(t, e.reason === 'core'); }
           if (!this._muted) this._event(e, t, game);
         }
       }
-      if (this._drill && !drilling && t - this._lastDrill > 0.1) this._stopDrill(t);
+      if (this._drill && !drilling && t - this._lastDrill > 0.07) this._stopDrill(t);
+      if (this._tension && (this._muted || t - this._lastCoreHit > 0.35 || this.phase !== 'dive')) this._stopTension(t, false);
     } catch { /* never throw into the game loop */ }
   }
 
@@ -175,21 +180,23 @@ export class Audio {
   _init(ctx) {
     this.ctx = ctx;
     const c = ctx;
-    // mix bus -> glue compressor -> limiter -> soft clip -> volume -> warm top -> out
+    // mix bus -> one compressor/limiter -> makeup -> soft clip -> volume -> warm top -> out.
+    // Latency budget: a DynamicsCompressor delays its signal by a fixed ~6 ms lookahead, so the
+    // chain has exactly one (two in series used to put every sound ~12 ms late), and the clipper
+    // runs without oversampling (its resampling filters add delay too). Every game sound is
+    // started at ctx.currentTime, never scheduled ahead.
     this.mix = c.createGain(); this.mix.gain.value = 1;
     this.glue = c.createDynamicsCompressor();
-    this.glue.threshold.value = -20; this.glue.knee.value = 10; this.glue.ratio.value = 3;
-    this.glue.attack.value = 0.005; this.glue.release.value = 0.18;
-    this.makeup = c.createGain(); this.makeup.gain.value = 1.25;
-    this.limiter = c.createDynamicsCompressor();
-    this.limiter.threshold.value = -5; this.limiter.knee.value = 2; this.limiter.ratio.value = 20;
-    this.limiter.attack.value = 0.001; this.limiter.release.value = 0.09;
+    this.glue.threshold.value = -15; this.glue.knee.value = 9; this.glue.ratio.value = 10;
+    this.glue.attack.value = 0.002; this.glue.release.value = 0.14;
+    this.limiter = this.glue;
+    this.makeup = c.createGain(); this.makeup.gain.value = MAKEUP;
     this.clipIn = c.createGain(); this.clipIn.gain.value = 0.5;      // shaper input [-1,1] = signal [-2,2]
-    this.clip = c.createWaveShaper(); this.clip.curve = softCurve(2049, 0.88, 2); this.clip.oversample = '2x';
+    this.clip = c.createWaveShaper(); this.clip.curve = softCurve(4097, 0.89, 2); this.clip.oversample = 'none';
     this.master = c.createGain();   // user volume, after the limiter so the master is consistent
     this.warm = c.createBiquadFilter(); this.warm.type = 'lowpass'; this.warm.frequency.value = 15000; this.warm.Q.value = 0.5;
-    this.mix.connect(this.glue); this.glue.connect(this.makeup); this.makeup.connect(this.limiter);
-    this.limiter.connect(this.clipIn); this.clipIn.connect(this.clip); this.clip.connect(this.master);
+    this.mix.connect(this.glue); this.glue.connect(this.makeup); this.makeup.connect(this.clipIn);
+    this.clipIn.connect(this.clip); this.clip.connect(this.master);
     this.master.connect(this.warm); this.warm.connect(c.destination);
 
     this.sfx = c.createGain(); this.sfx.gain.value = 1; this.sfx.connect(this.mix);
@@ -255,8 +262,8 @@ export class Audio {
     } catch { g.value = lvl; }
   }
 
-  _ok(key, t) {
-    const r = RATE[key] || 0;
+  _ok(key, t, rate) {
+    const r = rate ?? RATE[key] ?? 0;
     const l = this._last[key];
     if (l !== undefined && t - l < r) return false;
     if (this._voices > MAX_VOICES) return false;
@@ -397,8 +404,15 @@ export class Audio {
   // ---------- dispatch ----------
   _event(e, t, game) {
     const k = e.type;
-    if (!this._ok(k, t)) return;
+    if (!this._ok(k, t, k === 'core-hit' ? this._coreRate(e) : undefined)) return;
     this._withTrim(k, () => this._recipe(k, e, t, game));
+  }
+
+  // core hits arrive every 0.1 s while drilling the core: play one every 0.3 s on a fresh
+  // core, speeding up to every 0.2 s as it weakens (extra hits are dropped, never queued)
+  _coreRate(e) {
+    const max = Number(e.max) || 1, x = 1 - clamp((Number(e.hp) || 0) / max, 0, 1);
+    return x > 0.5 ? 0.17 : 0.27;
   }
 
   _withTrim(k, fn) {
@@ -446,11 +460,11 @@ export class Audio {
       case 'low-fuel': this._sBeep(t); break;
       case 'low-hull': this._sAlarm(t); break;
       case 'depth-record': this._sRecord(t); break;
-      case 'core-hit': this._sGong(t, e); break;
+      case 'core-hit': this._sCoreHit(t, e); break;
       case 'core-crack': this._sCrack(t); break;
       case 'dive-start': this._sWinch(t, true); break;
       case 'dive-end':
-        this._sWinch(t, false);
+        if (e.reason !== 'core') this._sWinch(t, false);   // on a crack, the crack is the dive's ending
         if (e.reason === 'wreck' && this._ok('wreck', t)) { this._sBoom(t, 0.7); this._sHurt(t + 0.05, 40); }
         break;
       case 'buy': this._sBuy(t); break;
@@ -474,27 +488,35 @@ export class Audio {
     const hn = clamp(Math.log2(1 + hard) / 3.6, 0, 1); // 0 soft .. 1 very hard
     const core = info.kind === 'core';
     const critter = info.kind === 'critter';
-    if (!this._drill) this._startDrill(t);
+    const fresh = !this._drill;
+    if (fresh) this._startDrill(t);
     const d = this._drill;
     if (!d) return;
     const prog = clamp(Number(e.progress) || 0, 0, 1);
+    // A fresh motor jumps straight to its target (no glide in from a default), so the bite is
+    // heard on the frame the bit touches; a running motor glides between tiles.
+    const set = fresh
+      ? (p, v) => { p.cancelScheduledValues(t); p.setValueAtTime(v, t); }
+      : (p, v, tc) => p.setTargetAtTime(v, t, tc);
     if (e.type === 'drill-start' || d.hn !== hn) {
       d.hn = hn; d.q = Math.floor(prog * 4);
       const base = core ? 41 : critter ? 70 : 78 - 34 * hn;
       d.base = base;
-      d.drive.gain.setTargetAtTime(core ? 5 : 1.4 + 3.2 * hn, t, 0.04);
-      d.lp.frequency.setTargetAtTime(core ? 1800 : 900 + 900 * hn, t, 0.04);
-      d.nf.frequency.setTargetAtTime(core ? 2600 : 1700 - 700 * hn, t, 0.04);
+      set(d.drive.gain, core ? 5 : 1.4 + 3.2 * hn, 0.03);
+      set(d.lp.frequency, core ? 1800 : 900 + 900 * hn, 0.03);
+      set(d.nf.frequency, core ? 2600 : 1700 - 700 * hn, 0.03);
       d.nf.Q.value = core ? 5 : 1.2 + 2 * hn;
-      d.ng.gain.setTargetAtTime(core ? 0.16 : 0.07 + 0.09 * hn, t, 0.04);
-      d.chug.frequency.setTargetAtTime(core ? 24 : 19 - 9 * hn, t, 0.05);
-      d.chugDepth.gain.setTargetAtTime(0.2 + 0.25 * hn, t, 0.05);
+      set(d.ng.gain, core ? 0.16 : 0.07 + 0.09 * hn, 0.03);
+      set(d.chug.frequency, core ? 24 : 19 - 9 * hn, 0.04);
+      set(d.chugDepth.gain, 0.2 + 0.25 * hn, 0.04);
+      // contact: the bit bites now, not at the first quarter
+      if (e.type === 'drill-start' && !core && this._ok('chunk', t)) this._withTrim('dug', () => this._sChunk(t, hn));
     }
     // pitch climbs as the bit bites through, then a chunk tick each quarter
     const f = d.base * (1 + 0.22 * prog);
-    d.saw.frequency.setTargetAtTime(f, t, 0.03);
-    d.sq.frequency.setTargetAtTime(f * 0.501, t, 0.03);
-    d.whine.frequency.setTargetAtTime(f * 6, t, 0.03);
+    set(d.saw.frequency, f, 0.02);
+    set(d.sq.frequency, f * 0.501, 0.02);
+    set(d.whine.frequency, f * 6, 0.02);
     const q = Math.floor(prog * 4);
     if (q > d.q && q < 4) {
       d.q = q;
@@ -504,8 +526,8 @@ export class Audio {
 
   _startDrill(t) {
     const c = this.ctx;
-    const out = c.createGain(); out.gain.setValueAtTime(0.0001, t); out.gain.linearRampToValueAtTime(0.15, t + 0.035);
-    const am = c.createGain(); am.gain.value = 0.7;  // modulated by chug LFO
+    const out = c.createGain(); out.gain.setValueAtTime(0.0001, t); out.gain.linearRampToValueAtTime(0.15, t + 0.006);
+    const am = c.createGain(); am.gain.value = 0.75;  // modulated by chug LFO
     const chug = c.createOscillator(); chug.type = 'triangle'; chug.frequency.value = 14;
     const chugDepth = c.createGain(); chugDepth.gain.value = 0.3;
     chug.connect(chugDepth); chugDepth.connect(am.gain);
@@ -746,30 +768,124 @@ export class Audio {
     this._bell(t + 0.8, f3, 0.3, 1.3, 3.01, 0.5, 1.5);
   }
 
-  _sGong(t, e) {
+  // Each drill hit on the core: a heavy metallic strike with a crystalline ring. The ring's
+  // note climbs the planet's pentatonic as HP falls, the hit gets brighter and denser (more
+  // stress fractures, a sub groan near the end), and every hit varies a little (partial set,
+  // detune, pan, alternating note) so a long grind does not fatigue. Rate-limited by dropping
+  // (see _coreRate), never queued.
+  _sCoreHit(t, e) {
     const max = Number(e.max) || 1, hp = clamp(Number(e.hp) || 0, 0, max);
-    const f0 = 46 + 50 * (hp / max);
-    this._click(t, 2500, 0.6, 0.02);
-    this._kick(t, f0 * 2.5, f0, 0.8, 0.3);
-    const parts = [[1, 0.42, 2.2], [2.76, 0.22, 1.5], [5.4, 0.12, 0.9], [8.93, 0.07, 0.5], [1.5, 0.14, 1.8], [4.07, 0.08, 1.1]];
-    for (const [r, g, d] of parts) this._tone({ t, f: f0 * r, type: 'sine', dur: d, gain: g, a: 0.002, detune: rand(-6, 6), send: 0.2 });
-    this._bell(t, f0 * 4, 0.12, 1.4, 1.414, 0.3, 3);
-    this._noise({ t, dur: 0.08, gain: 0.35, filter: 'bandpass', ff: 3200, q: 2 });
+    const x = 1 - hp / max;                          // 0 fresh .. 1 about to crack
+    this._hitN = ((this._hitN || 0) + 1) % 6;
+    const step = Math.floor(x * 9) + (this._hitN % 2 ? 0 : 1) * (x > 0.35 ? 1 : 0);
+    const f = this._pent(step, 3) * Math.pow(2, rand(-8, 8) / 1200);
+    const pan = rand(-0.25, 0.25);
+    const k = 0.75 + 0.4 * x;
+    // tink + heavy thud
+    this._click(t, 4500 + 3000 * x, 0.55 + 0.2 * x, 0.007);
+    this._noise({ t, dur: 0.035, gain: 0.35, filter: 'bandpass', ff: 2600 + 1800 * x, q: 1.6, pan });
+    this._kick(t, 165 + rand(-12, 12), 46, 0.95, 0.16, 2.2);
+    this._noise({ t, dur: 0.09, gain: 0.35, filter: 'lowpass', ff: 900, q: 0.7 });
+    // metallic ring: inharmonic partials, one of three sets per hit
+    const sets = [[1, 2.76, 5.4, 8.93], [1, 2.32, 4.25, 6.63], [1, 2.0, 3.01, 5.43]];
+    const set = sets[this._hitN % 3];
+    const gains = [0.3, 0.17, 0.09, 0.05], durs = [0.6, 0.38, 0.22, 0.12];
+    set.forEach((r, i) => this._tone({ t, f: f * r, type: 'sine', dur: durs[i] * (0.8 + 0.6 * x), gain: gains[i] * k, a: 0.001, detune: rand(-5, 5), send: 0.12, pan: pan * (1 + i * 0.4) }));
+    this._tone({ t, f: f * 0.5, type: 'triangle', dur: 0.35, gain: 0.18, a: 0.001 });
+    // crystalline glint, brighter as it weakens
+    this._bell(t, f * 2, (0.07 + 0.13 * x) * k, 0.45 + 0.5 * x, 3.5, 0.22, 1.2 + 1.8 * x, -pan);
+    // stress fractures after the strike, more as HP falls
+    const cracks = Math.floor(x * 4.5);
+    for (let i = 0; i < cracks; i++) {
+      this._noise({ t: t + 0.012 + rand(0, 0.07), dur: 0.018, gain: 0.22 + 0.12 * x, filter: 'bandpass', ff: rand(2200, 6500), q: 3.5, pan: rand(-0.6, 0.6) });
+    }
+    if (x > 0.6) this._tone({ t, f: 62, f2: 40, type: 'sine', dur: 0.4, gain: 0.45 * (x - 0.6) / 0.4, a: 0.004 });
+    if (x >= 0.9) this._tensionTo(t, (x - 0.9) / 0.1);
   }
 
+  // Under 10% core HP: a rising lead-in (filtered noise whoosh + detuned saw) driven by HP, not
+  // time, so it rises exactly as fast as the player grinds. Cut hard by the crack, or faded out
+  // if the player stops drilling.
+  _tensionTo(t, p) {
+    p = clamp(p, 0, 1);
+    const c = this.ctx;
+    if (!this._tension) {
+      const out = c.createGain(); out.gain.setValueAtTime(0.0001, t);
+      const nz = c.createBufferSource(); nz.buffer = this.noiseBuf; nz.loop = true;
+      const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 1.6; bp.frequency.value = 700;
+      const ng = c.createGain(); ng.gain.value = 0.9;
+      nz.connect(bp); bp.connect(ng); ng.connect(out);
+      const { root } = this._ambient();
+      const oscs = [-10, 10].map((dt) => { const o = c.createOscillator(); o.type = 'sawtooth'; o.frequency.value = root * 4; o.detune.value = dt; return o; });
+      const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 500; lp.Q.value = 3;
+      const og = c.createGain(); og.gain.value = 0.35;
+      for (const o of oscs) o.connect(lp);
+      lp.connect(og); og.connect(out);
+      const s = c.createGain(); s.gain.value = 0.3; out.connect(s); s.connect(this.send);
+      out.connect(this.sfx);
+      nz.start(t, Math.random()); for (const o of oscs) o.start(t);
+      this._tension = { out, nz, bp, oscs, lp, root, all: [out, nz, bp, ng, lp, og, s, ...oscs] };
+    }
+    const T = this._tension;
+    this._lastCoreHit = t;
+    T.out.gain.setTargetAtTime((0.07 + 0.2 * p * p) * TRIM['core-hit'], t, 0.08);
+    T.bp.frequency.setTargetAtTime(700 + 5500 * p * p, t, 0.1);
+    T.lp.frequency.setTargetAtTime(500 + 3000 * p, t, 0.1);
+    for (const o of T.oscs) o.frequency.setTargetAtTime(T.root * 4 * Math.pow(2, p), t, 0.1);
+  }
+
+  _stopTension(t, fast) {
+    const T = this._tension;
+    if (!T) return;
+    this._tension = null;
+    try {
+      T.out.gain.cancelScheduledValues(t);
+      T.out.gain.setTargetAtTime(0.0001, t, fast ? 0.006 : 0.12);
+      const end = t + (fast ? 0.08 : 0.6);
+      T.nz.stop(end); for (const o of T.oscs) o.stop(end);
+      T.nz.onended = () => { for (const n of T.all) { try { n.disconnect(); } catch { /* ignore */ } } };
+    } catch { /* ignore */ }
+  }
+
+  // The climax of each planet, ~2.8 s: crack transient, deep boom with a sub drop, glassy
+  // shatter, then a triumphant (major) chord swell and bell cascade in the planet's key.
   _sCrack(t) {
-    const { root, scale } = this._ambient();
-    this._sBoom(t, 1.1);
-    this._sGong(t, { hp: 0, max: 1 });
-    this._noise({ t: t + 0.1, dur: 2.6, gain: 0.3, filter: 'bandpass', ff: 6000, ff2: 300, q: 0.7, fglide: 2.4, send: 0.3 });
-    const chord = [0, 7, 12, 12 + scale[2], 19, 24];
+    this._stopTension(t, true);
+    const { root } = this._ambient();
+    // 1. the crack: broadband snap plus a burst of splintering ticks
+    this._click(t, 2000, 1.0, 0.014);
+    this._noise({ t, dur: 0.07, gain: 0.85, filter: 'bandpass', ff: 3200, q: 0.8 });
+    for (let i = 0; i < 7; i++) {
+      this._noise({ t: t + i * 0.011 + rand(0, 0.006), dur: 0.016, gain: 0.5 * (1 - i / 9), filter: 'bandpass', ff: rand(1800, 6500), q: 3, pan: rand(-0.8, 0.8) });
+    }
+    // 2. deep boom with a sub drop and a long rumble
+    this._tone({ t, f: 150, f2: 32, glide: 0.7, type: 'sine', dur: 1.6, gain: 1.15, a: 0.0015, drive: 2.2 });
+    this._tone({ t, f: 62, f2: 24, glide: 1.8, type: 'sine', dur: 2.4, gain: 0.75, a: 0.004 });
+    this._noise({ t, dur: 1.2, gain: 0.85, filter: 'lowpass', ff: 4200, ff2: 90, fglide: 0.8, q: 0.7, send: 0.15 });
+    this._noise({ t: t + 0.03, dur: 2.2, gain: 0.3, filter: 'bandpass', ff: 220, q: 0.6, a: 0.08 });
+    // 3. glassy shatter: a spray of short high pings, dense at first, thinning out
+    for (let i = 0; i < 30; i++) {
+      const tt = t + 0.012 + Math.pow(Math.random(), 2.2) * 0.75;
+      const fade = 1 - (tt - t) / 0.95;
+      const f = rand(1900, 7800);
+      if (i % 4 === 0) this._bell(tt, f, 0.13 * fade, 0.5, 2.76, 0.35, 1.2, rand(-0.9, 0.9));
+      else this._tone({ t: tt, f, type: i % 2 ? 'sine' : 'triangle', dur: rand(0.06, 0.3), gain: 0.15 * fade, a: 0.001, send: 0.3, pan: rand(-0.9, 0.9) });
+    }
+    this._noise({ t: t + 0.015, dur: 1.3, gain: 0.32, filter: 'highpass', ff: 6500, q: 0.5, a: 0.004, send: 0.35 });
+    // 4. triumphant swell: picardy-major chord in the planet key, brassy and opening up
+    const chord = [0, 7, 12, 16, 19, 24];
     chord.forEach((s, i) => {
       const f = mtof(root, 24 + s);
-      for (const dt of [-9, 9]) {
-        this._tone({ t: t + 0.45 + i * 0.06, f, type: 'sawtooth', dur: 4.2, gain: 0.075, a: 0.7, hold: 0.8, detune: dt, filter: 'lowpass', ff: 300, ff2: 3000, fglide: 1.6, q: 1, send: 0.35, pan: dt / 20 });
+      for (const dt of [-8, 8]) {
+        this._tone({ t: t + 0.3 + i * 0.03, f, type: 'sawtooth', dur: 2.5, gain: 0.07, a: 0.45, hold: 0.55, detune: dt, filter: 'lowpass', ff: 350, ff2: 3800, fglide: 0.9, q: 1.2, send: 0.35, pan: dt / 18 });
       }
     });
-    [0, 7, 12, 19, 24, 31].forEach((s, i) => this._bell(t + 1.0 + i * 0.12, mtof(root, 48 + s), 0.22, 2.0, 3.5, 0.55, 2.2, (i % 2 ? 0.4 : -0.4)));
+    this._tone({ t: t + 0.3, f: mtof(root, 12), type: 'triangle', dur: 2.5, gain: 0.32, a: 0.35, hold: 0.6 });
+    // bell cascade over the top, then a shimmer
+    const bells = [0, 7, 12, 16, 19, 24, 28];
+    bells.forEach((s, i) => this._bell(t + 0.5 + i * 0.085, mtof(root, 48 + s), 0.2, 1.7, 3.5, 0.5, 2.0, i % 2 ? 0.45 : -0.45));
+    this._tone({ t: t + 0.5 + 7 * 0.085, f: mtof(root, 72), type: 'sine', dur: 1.6, gain: 0.08, a: 0.01, send: 0.6 });
+    [0, 4, 7, 12, 14, 19].forEach((s, i) => this._tone({ t: t + 1.15 + i * 0.04, f: mtof(root, 60 + s), type: 'sine', dur: 1.4, gain: 0.08, a: 0.02, send: 0.6, detune: rand(-6, 6), pan: rand(-0.7, 0.7) }));
   }
 
   _sWinch(t, down) {
