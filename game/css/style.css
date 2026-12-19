@@ -157,13 +157,20 @@ body[data-phase="dive"] .hud { opacity: 1; }
 .hud-cargo.full .cargo-slots .ci { color: var(--paper); }
 .cargo-slots .ci.new { animation: pop .3s var(--ease); }
 .cargo-slots .more { font-size: 11px; font-weight: 700; align-self: center; }
-.hud-core { left: 50%; top: 10px; transform: translateX(-50%); display: none; align-items: center; gap: 6px; padding: 3px 8px; background: var(--dark); color: var(--paper); border: 2px solid var(--dark); border-radius: 3px; }
+/* The core bar: centred with margins (never a transform, so nothing can knock it sideways), its
+   fill eased per frame by ui.js (scaleX, no CSS transition), a trailing damage segment, and a
+   fixed-width tabular percentage so the box never changes size while you drill. */
+.hud-core { left: 0; right: 0; margin: 0 auto; width: max-content; top: 10px; display: none; align-items: center; gap: 6px; padding: 3px 8px; background: var(--dark); color: var(--paper); border: 2px solid var(--dark); border-radius: 3px; contain: layout paint; }
 .hud-core.on { display: flex; }
 .hud-core .ci { color: var(--ink-a); width: 18px; height: 18px; }
 .hud-core .bar { width: 180px; border-color: var(--paper); background: var(--dark); }
-.hud-core .bar i { background: var(--dots-d) 0 0 / 3px 3px, var(--ink-a); }
+.hud-core .bar i, .hud-core .bar s, .hud-core .bar u { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; transform-origin: 0 50%; transition: none; will-change: transform; text-decoration: none; }
+.hud-core .bar i { background: radial-gradient(circle, color-mix(in srgb, var(--dark) 55%, transparent) 1px, transparent 1.4px) 0 0 / 3px 3px, var(--ink-a); }
+.hud-core .bar s { background: var(--paper); opacity: .9; }
+.hud-core .bar u { background: var(--paper); opacity: 0; mix-blend-mode: normal; }
+.hud-core .ci { transform: scale(var(--kick, 1)); }
 .hud-core b { font-family: var(--head); font-weight: 400; font-size: 11px; letter-spacing: 1px; }
-.hud-core.hit { animation: shake .2s; }
+.hud-core em { font-family: var(--mono); font-style: normal; font-weight: 700; font-size: 12px; width: 4.2ch; text-align: right; font-variant-numeric: tabular-nums; }
 
 .banner {
   position: absolute; left: 0; right: 0; top: 34%; z-index: 4; text-align: center; pointer-events: none; opacity: 0;
@@ -178,6 +185,7 @@ body[data-phase="dive"] .hud { opacity: 1; }
 .banner.bad .bn .riso { color: var(--paper); }
 .banner.bad .bn .riso::after { color: var(--bad); mix-blend-mode: normal; opacity: .8; z-index: -1; }
 .banner.show { animation: banner 1.8s var(--ease) forwards; }
+.banner.high { top: 15%; } /* the core crack: keep the chamber below the stamp clear */
 
 /* base-mode overlay on the stage: tips and a big prompt */
 .stage-base { position: absolute; left: 12px; bottom: 12px; z-index: 2; display: flex; gap: 8px; align-items: flex-end; pointer-events: none; transition: opacity .3s, transform .3s; }
@@ -685,7 +693,7 @@ body[data-phase="dive"] .stage-base { opacity: 0; transform: translateY(10px); }
   .hud-depth { transform: scale(.66); transform-origin: 0 0; left: 6px; top: 6px; }
   .hud-bars { transform: scale(.66); transform-origin: 0 100%; left: 6px; bottom: 6px; }
   .hud-cargo { transform: scale(.66); transform-origin: 100% 100%; right: 6px; bottom: 6px; max-width: 80%; }
-  .hud-core { transform: translateX(-50%) scale(.7); transform-origin: 50% 0; top: 4px; }
+  .hud-core { transform: scale(.7); transform-origin: 50% 0; top: 4px; }
   .hud-gauge { top: 56px; bottom: 62px; left: 10px; width: 12px; }
   .gauge-core { width: 18px; height: 18px; bottom: -21px; }
   .stage-base { transform: scale(.72); transform-origin: 0 100%; left: 6px; bottom: 6px; }

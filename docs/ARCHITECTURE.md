@@ -98,7 +98,12 @@ export class Game {
     stats: { oreMined, creditsEarned, cellsDrilled, bombsUsed, wrecks },
     won: false, endless: 0,
     lastSeen: ms timestamp (set by UI via touch(now)),
+    dug: [base64 per planet],   // dug map: bit (y - surfaceRows) * cols + x set for every ground cell the pod
+                                // dug, bombed or passed on that planet (all dives); '' = none. Old saves load ''.
+                                // Reset to '' for the planet you launch to. Encoded with encodeDug/decodeDug.
   }
+  dugMap(p = meta.planet) -> Uint8Array   // the decoded bitset (cached, live during a dive; meta.dug[p] is
+                                          // refreshed at dive end and in toJSON). dugVer bumps on each new bit.
   phase: 'base' | 'dive'
   dive: null | Dive
   events: []                    // cleared at the start of each step() and each action; read by scene/ui/audio
@@ -138,7 +143,9 @@ Dive = {
   coreHit: number,               // core damage done this dive
   found: { artifacts: [], fossils: [], crates: credits, fuelCells: n },
   over: false, reason: null | 'fuel' | 'wreck' | 'surface' | 'core',
+  dugNow: Uint8Array(cols * (rows - surfaceRows)),   // 1 = ground cell dug or passed this dive (same index as meta.dug)
 }
+// logic.js also exports encodeDug(bytes) -> base64, decodeDug(str) -> Uint8Array, dugBit(bytes, i) -> bool.
 lastHaul = { reason, ore: { [oreId]: { count, value } }, oreCredits, crateCredits, fossilCredits, bounty, total,
              lost: { [oreId]: count } (on wreck), depth, record: bool, artifacts: [], fossils: [], coreDamage, cracked: bool, time }
 ```
@@ -162,3 +169,4 @@ perk {id,level}            launch {planet}           win {}                     
 - URL params: `?seed=N` fixes seeds; `?speed=N` runs N simulation steps per frame step (smoke test); `?save=late` loads a debug save on planet 3 (for screenshots); `?fresh` ignores localStorage.
 - `window.__pw = { game, state, start, dive, buy, setInput, surface, bomb, launch, ui }` for the smoke test. The DOM controls carry `data-act` and `data-dir`/`data-buy` attributes so the bot can click them: `[data-act="dive"]`, `[data-act="surface"]`, `[data-act="bomb"]`, `[data-act="launch"]`, `[data-act="continue"]` (closes the haul modal), `[data-act="new"]`, `[data-dir="left|right|down|up"]` (D-pad; press = mousedown/pointerdown sets the input, release clears it), `[data-buy="<upgrade id>"]`, `[data-perk="<perk id>"]`.
 - `body[data-ready="1"]` once loaded.
+- Core crack hand-off: on `core-crack` the scene plays its sequence over `game.lastDive` for `scene.crackMs()` ms (`scene.crackActive()` is true meanwhile; `ui.holdDive` keeps the dive HUD up), then main.js opens the haul modal (titled CORE CRACKED) and the crack modal. `scene.crackHold()` keeps the cracked chamber on the canvas while those modals are open; the base view (with the dug map) returns after.

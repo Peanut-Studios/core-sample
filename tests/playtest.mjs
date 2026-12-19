@@ -333,6 +333,23 @@ function checkCore() {
   const hp1 = g.meta.coreHp[0];
   check(hp1 < max && ev.some((e) => e.type === 'core-hit'), `drilling the core damages it (${max} -> ${hp1.toFixed(1)})`);
   check(g.lastHaul && g.lastHaul.coreDamage > 0, 'the haul reports core damage');
+  const coreM = PLANETS[0].depth * (D.WORLD.metresPerRow || 2);
+  check(g.lastHaul.depth <= coreM && g.meta.bestDepth[0] <= coreM, `depth never reads deeper than the core (${g.lastHaul.depth} m, best ${g.meta.bestDepth[0]} m, core ${coreM} m)`);
+  check(Game.fromJSON({ meta: { bestDepth: [coreM + 2] } }).meta.bestDepth[0] === coreM, 'an old save with a best depth past the core is capped');
+  {
+    // the pod can never get beside or below the core: try every direction from the chamber for a while
+    const gp = new Game({ seed: 5 });
+    gp.meta.upgrades = Object.fromEntries(D.UPGRADES.map((u) => [u.id, u.max]));
+    gp.startDive();
+    parkAboveCore(gp);
+    const top = gp.dive.coreTop;
+    let deepest = 0;
+    for (const dir of ['left', 'down', 'right', 'down', 'left', 'left', 'down', 'right', 'right', 'right', 'down']) {
+      for (let i = 0; i < 120 && gp.phase === 'dive'; i++) { gp.setInput(dir); gp.step(1 / 60); if (gp.dive.pod.y > deepest) deepest = gp.dive.pod.y; }
+      if (gp.phase === 'dive') { gp.bomb(); gp.step(1 / 60); if (gp.dive && gp.dive.pod.y > deepest) deepest = gp.dive.pod.y; }
+    }
+    check(deepest < top, `the pod cannot get past the core (deepest row ${deepest}, core top row ${top})`);
+  }
   g.startDive();
   check(g.meta.coreHp[0] === hp1, 'core damage persists across dives');
   parkAboveCore(g);
@@ -409,6 +426,37 @@ function checkSave() {
   const n = new Game({ seed: 11, save: json });
   check(n.meta.credits === g.meta.credits, 'new Game({save}) loads a save');
   check(!('dive' in g.toJSON()) && g.snapshotDive() === null, 'a save at base carries no dive');
+  checkDugMap();
+}
+
+// The dug map (meta.dug): every cell the pod dug or passed is a bit per planet; it survives a save,
+// grows over dives, and a launch to the next planet starts it empty. Old saves without it load empty.
+function checkDugMap() {
+  const ones = (bits) => { let n = 0; for (const b of bits) for (let v = b; v; v >>= 1) n += v & 1; return n; };
+  const g = new Game({ seed: 21 });
+  check(g.meta.dug.length === PLANETS.length && g.meta.dug.every((s) => s === ''), 'a new game starts with an empty dug map per planet');
+  g.startDive(); g.setInput('down'); stepFor(g, 6);
+  const now = g.dive.dugNow.reduce((a, v) => a + v, 0);
+  const cells = g.dive.cells;
+  g.surface();
+  const n1 = ones(g.dugMap(0));
+  check(cells > 0 && n1 >= cells && now >= cells && g.meta.dug[0].length > 0, `the dug map records the dive's cells (${cells} dug, ${n1} bits, ${now} this dive)`);
+  const S = WORLD.surfaceRows, d = g.lastDive;
+  let ok = true;
+  for (let y = S; y < d.rows; y++) for (let x = 0; x < d.cols; x++) {
+    const i = (y - S) * d.cols + x;
+    if (d.dugNow[i] && !(g.dugMap(0)[i >> 3] & (1 << (i & 7)))) ok = false;
+  }
+  check(ok, 'every cell of the last dive is in the planet dug map');
+  const h = Game.fromJSON(JSON.parse(JSON.stringify(g.toJSON())));
+  check(h.meta.dug[0] === g.meta.dug[0] && ones(h.dugMap(0)) === n1, 'the dug map survives a save round trip');
+  h.startDive(); h.setInput('right'); stepFor(h, 4); h.setInput('down'); stepFor(h, 4); h.surface();
+  check(ones(h.dugMap(0)) > n1, `the dug map grows over dives (${n1} -> ${ones(h.dugMap(0))} bits)`);
+  check(JSON.stringify(h.toJSON()).length < 20000, `a save with a dug map stays small (${JSON.stringify(h.toJSON()).length} chars)`);
+  h.meta.cracked[0] = true;
+  check(h.launch() && h.meta.planet === 1 && h.meta.dug[1] === '' && ones(h.dugMap(1)) === 0, 'launching to the next planet starts its dug map empty');
+  const old = Game.fromJSON({ meta: { credits: 5 } });
+  check(old.meta.dug.length === PLANETS.length && ones(old.dugMap(0)) === 0, 'an old save without a dug map loads with an empty one');
 }
 
 // A reload or a closed tab mid-dive must not lose the dive: the save carries its haul so far, and

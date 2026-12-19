@@ -21,6 +21,8 @@ export class UI {
     this.planetShown = -1;
     this.tipIdx = Math.floor(Math.random() * TEXT.tips.length);
     this.diveFlags = {};
+    this.coreBar = { shown: null, trail: null, kick: 0, hold: 0, last: 0 };
+    this.holdDive = null; // () => bool: keep the dive HUD up after the dive ended (the core crack sequence)
     hydrateIcons();
     $('brandIco').innerHTML = iconSvg('planet-core', 'a') + iconSvg('drill', 'b');
     this.initTooltips();
@@ -68,10 +70,41 @@ export class UI {
     const g = this.game;
     if (!g) return;
     this.syncPlanet();
-    this.setPhase(document.body.dataset.phase === 'title' ? 'title' : g.phase);
+    this.setPhase(document.body.dataset.phase === 'title' ? 'title' : g.phase === 'base' && this.holdDive?.() ? 'dive' : g.phase);
     this.tickTopbar();
     if (g.phase === 'dive' && g.dive) this.renderHud(g.dive);
     else this.shop.refresh();
+    this.tickCoreBar();
+  }
+
+  // The dive's core bar, eased every frame: the fill glides to the real HP, a pale trailing segment
+  // shows the damage just dealt and catches up after a short hold, and the icon gets a small kick
+  // per hit. Only transforms and one text node change, and the text only when the integer changes.
+  tickCoreBar() {
+    const cb = this.coreBar, now = performance.now();
+    const dt = Math.min(0.1, cb.last ? (now - cb.last) / 1000 : 0);
+    cb.last = now;
+    const g = this.game, m = g.meta, pi = g.dive?.planet ?? g.lastDive?.planet ?? m.planet;
+    const max = g.dive?.coreMax || m.coreMax?.[pi] || PLANETS[pi]?.core?.hp || 1;
+    const target = clamp((m.coreHp[pi] ?? max) / max, 0, 1);
+    const el = $('hudCore');
+    if (!el.classList.contains('on')) { cb.shown = cb.trail = target; cb.kick = 0; return; }
+    if (cb.shown == null || target > cb.shown + 0.02) cb.shown = cb.trail = target; // a new dive or a reload: snap
+    cb.shown += (target - cb.shown) * (1 - Math.exp(-dt * 14));
+    if (Math.abs(target - cb.shown) < 1e-4) cb.shown = target;
+    cb.hold = Math.max(0, cb.hold - dt);
+    if (cb.hold <= 0) cb.trail += (cb.shown - cb.trail) * (1 - Math.exp(-dt * 5));
+    if (cb.trail < cb.shown) cb.trail = cb.shown;
+    cb.kick = Math.max(0, cb.kick - dt * 6);
+    if (!cb.els) cb.els = { fill: el.querySelector('.fill'), trail: el.querySelector('.trail'), flash: el.querySelector('.flash'), pct: el.querySelector('#hudCorePct') };
+    const { fill, trail, flash, pct } = cb.els;
+    fill.style.transform = `scaleX(${cb.shown.toFixed(4)})`;
+    trail.style.transform = `scaleX(${cb.trail.toFixed(4)})`;
+    flash.style.opacity = (cb.kick * 0.35).toFixed(3);
+    flash.style.transform = `scaleX(${cb.shown.toFixed(4)})`;
+    el.style.setProperty('--kick', (1 + cb.kick * 0.18).toFixed(3));
+    const txt = `${Math.max(0, Math.ceil(target * 100 - 1e-6))}%`;
+    if (cb.txt !== txt) { cb.txt = txt; pct.textContent = txt; }
   }
 
   tickTopbar() {
@@ -137,11 +170,7 @@ export class UI {
     set('coreOn', near, (v) => $('hudCore').classList.toggle('on', v));
     if (near) {
       const max = d.coreMax || p.core.hp, hp = m.coreHp[m.planet] ?? max;
-      set('core', Math.round((hp / max) * 500), () => {
-        this.renderGoal(d, p);
-        $('hudCore').querySelector('.bar i').style.width = `${clamp(hp / max, 0, 1) * 100}%`;
-        $('hudCore').querySelector('b').textContent = `CORE ${Math.max(0, Math.ceil((hp / max) * 100))}%`;
-      });
+      set('core', Math.round((hp / max) * 500), () => this.renderGoal(d, p));
     }
     set('goal0', 1, () => this.renderGoal(d, p));
     set('time', Math.floor(d.time), (v) => { $('diveTime').textContent = clock(v); });
@@ -229,8 +258,8 @@ export class UI {
         case 'hurt': case 'gas': this.hit('meterHull'); break;
         case 'heat': if (!this._heatT || performance.now() - this._heatT > 600) { this._heatT = performance.now(); this.hit('meterHull'); } break;
         case 'bomb': this.hit('bombBtn', 'used'); break;
-        case 'core-hit': this.hit('hudCore'); break;
-        case 'core-crack': this.banner('CORE CRACKED', PLANETS[e.planet]?.name?.toUpperCase() || ''); break;
+        case 'core-hit': this.coreBar.kick = 1; this.coreBar.hold = 0.35; break;
+        case 'core-crack': { const name = PLANETS[e.planet]?.name?.toUpperCase() || ''; setTimeout(() => this.banner('CORE CRACKED', name, 'high'), this.speed > 1 ? 0 : 380); break; } // stamps in after the hit-stop
         case 'fossil': { const f = FOSSILS.find((x) => x.id === e.id); this.toast(f?.icon || 'ammonite-fossil', `Fossil found: <b>${esc(f?.name || e.id)}</b>`, 'good'); break; }
         case 'artifact': { const a = ARTIFACTS.find((x) => x.id === e.id); this.toast(a?.icon || 'glowing-artifact', `Artifact: <b>${esc(a?.name || e.id)}</b>`, 'info'); this.banner('ARTIFACT', a?.name || ''); break; }
         case 'buy': {

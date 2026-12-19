@@ -203,6 +203,8 @@ ui.onDiveEnd = (e) => {
   const reasonBanner = { wreck: ['HULL BREACHED', 'Half the cargo is lost', 'bad'], fuel: ['TANK DRY', 'The winch hauls you up', ''], surface: ['SURFACING', '', ''] }[h?.reason];
   if (reasonBanner && h.reason !== 'surface') ui.banner(...reasonBanner);
   state.pendingHaul = !!h; // no new dive until the haul modal is up
+  // A cracked core plays its sequence on the canvas first (scene.crackMs), then hands off to the modal.
+  const wait = SPEED > 1 ? 250 : h?.reason === 'core' ? scene.crackMs() : h?.reason === 'surface' ? 350 : 900;
   setTimeout(() => {
     state.pendingHaul = false;
     if (!h) return;
@@ -210,8 +212,12 @@ ui.onDiveEnd = (e) => {
       ui.refreshBase(true);
       if (h.cracked) ui.modals.later(() => ui.modals.crack(h));
     });
-  }, SPEED > 1 ? 250 : (h?.reason === 'surface' ? 350 : 900));
+  }, wait);
 };
+// The cracked chamber stays on the canvas (and the dive HUD stays up) until the crack sequence ends;
+// after that the chamber holds behind the modals, and the base view returns once they close.
+scene.crackHold = () => ui.modals.open || state.pendingHaul;
+ui.holdDive = () => scene.crackActive();
 
 // ---------------------------------------------------------------- input
 const held = []; // [{src, dir}] in press order; the last one wins

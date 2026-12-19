@@ -26,6 +26,33 @@ const idxOf = (id, kindFallback) => {
   const f = kindFallback && firstOfKind(kindFallback);
   return f ? TIDX[f] : -1;
 };
+// Dug map: one bit per ground cell (index (y - surfaceRows) * cols + x) that the pod ever dug or
+// passed through on a planet, kept in meta.dug[planet] as base64. Planet 4 is about 650 bytes.
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+export function encodeDug(bytes) {
+  let n = bytes.length;
+  while (n > 0 && !bytes[n - 1]) n--; // trailing zero bytes are implied
+  let out = '';
+  for (let i = 0; i < n; i += 3) {
+    const a = bytes[i], b = i + 1 < n ? bytes[i + 1] : 0, c = i + 2 < n ? bytes[i + 2] : 0;
+    const v = (a << 16) | (b << 8) | c;
+    out += B64[(v >> 18) & 63] + B64[(v >> 12) & 63] + (i + 1 < n ? B64[(v >> 6) & 63] : '=') + (i + 2 < n ? B64[v & 63] : '=');
+  }
+  return out;
+}
+export function decodeDug(str, minBytes = 0) {
+  const s = typeof str === 'string' ? str.replace(/[^A-Za-z0-9+/]/g, '') : '';
+  const n = Math.floor((s.length * 6) / 8);
+  const out = new Uint8Array(Math.max(n, minBytes));
+  let bits = 0, acc = 0, o = 0;
+  for (let i = 0; i < s.length && o < n; i++) {
+    acc = (acc << 6) | B64.indexOf(s[i]); bits += 6;
+    if (bits >= 8) { bits -= 8; out[o++] = (acc >> bits) & 255; }
+  }
+  return out;
+}
+export const dugBit = (bytes, i) => i >= 0 && (i >> 3) < bytes.length && !!(bytes[i >> 3] & (1 << (i & 7)));
+
 // [id, n] lists may also hold plain ids (n = 1) or {id, p}.
 const pairs = (list) => (list || []).map((e) => (Array.isArray(e) ? e : typeof e === 'string' ? [e, 1] : [e.id, e.p ?? e.n ?? 1]));
 
@@ -38,6 +65,8 @@ export function hashSeed(a, b) {
 
 // Depth in metres of grid row y (0 above ground).
 export const depthOfRow = (y) => Math.max(0, (y - S_ROWS()) * mpr());
+// Depth of the planet's core in metres: the most a dive can read or record.
+export const coreDepth = (p) => (PLANETS[p]?.depth ?? 0) * mpr();
 
 // True if the pod with these stats can drill this tile at all (ignores the floor row).
 export function canDrillTile(tile, stats) {
@@ -244,6 +273,9 @@ export function buildWorld(planetIndex, seed, opts = {}) {
     }
   }
   if (floorI >= 0) for (let x = 0; x < cols; x++) grid[at(x, rows - 1)] = floorI; // undrillable floor
+  // The core is the bottom of the world: beside and below it is solid floor, so the pod can only
+  // reach the core from the chamber above it and never get past it.
+  if (floorI >= 0) for (let y = coreY; y < rows; y++) for (let x = 0; x < cols; x++) if (grid[at(x, y)] !== coreI || !(coreHp > 0)) grid[at(x, y)] = floorI;
 
   // 8. reachability: sweep rows down, moving down/left/right through cells the expected drill can pass
   // (never lava; bedrock only up to the expected tier: gateTier - 1 above the shelf, the arrival tier,
@@ -313,7 +345,7 @@ export function buildWorld(planetIndex, seed, opts = {}) {
   }
 
   return {
-    planet: planetIndex, seed, cols, rows, grid, hp, seen, items, critters, coreCells, startX, chamberTop,
+    planet: planetIndex, seed, cols, rows, grid, hp, seen, items, critters, coreCells, startX, chamberTop, coreTop: coreY, floorI,
     coreRect: { x: coreX, y: coreY, w: core.w, h: core.h },
   };
 }
@@ -331,6 +363,7 @@ const newMeta = () => ({
   stats: { oreMined: 0, creditsEarned: 0, cellsDrilled: 0, bombsUsed: 0, wrecks: 0, crittersKilled: 0, droneCredits: 0 },
   won: false, wonAtDives: 0, endless: 0,
   lastSeen: 0,
+  dug: PLANETS.map(() => ''),   // per planet: base64 bitset of ground cells ever dug (see encodeDug)
 });
 
 // Fills missing fields and grows per-planet arrays (old saves, content changes).
@@ -349,7 +382,9 @@ function fitMeta(m) {
   out.artifacts = [...(m.artifacts || [])];
   out.fossils = [...(m.fossils || [])];
   out.planet = Math.min(Math.max(0, out.planet | 0), PLANETS.length - 1);
+  out.bestDepth = out.bestDepth.map((v, i) => Math.min(Number.isFinite(+v) ? Math.max(0, +v) : 0, coreDepth(i)));
   for (const k of ['credits', 'shards']) out[k] = Number.isFinite(+out[k]) ? Math.max(0, +out[k]) : 0;
+  out.dug = PLANETS.map((_, i) => (Array.isArray(m.dug) && typeof m.dug[i] === 'string' ? m.dug[i] : ''));
   return out;
 }
 
@@ -374,6 +409,7 @@ export class Game {
   // A save taken mid-dive carries the dive's haul so far (`dive`); loading it banks that haul as if
   // the pod had surfaced. Meta already holds what the dive changed live (core damage, dive count).
   toJSON() {
+    this._flushDug();
     const out = { v: 1, seed: this.seed, droneAcc: this._droneAcc, meta: JSON.parse(JSON.stringify(this.meta)) };
     const dive = this.snapshotDive();
     if (dive) out.dive = dive;
@@ -421,7 +457,39 @@ export class Game {
     return haul;
   }
 
-  emit(type, data = {}) { this.events.push({ type, ...data }); }
+  emit(type, data = {}) {
+    if (type === 'dug' && this.dive) this._markDug(data.x, data.y);
+    this.events.push({ type, ...data });
+  }
+
+  // ------------------------------------------------------------ dug map (meta.dug)
+  // The bitset of a planet, decoded (cached). Live during a dive; meta.dug[p] is refreshed at the
+  // end of each dive and in toJSON(). dugVer bumps on every new bit (the scene keys caches on it).
+  dugMap(p = this.meta.planet) {
+    const c = this._dug;
+    if (c && c.p === p && (c.dirty || c.str === this.meta.dug[p])) return c.bits;
+    const str = this.meta.dug[p] || '';
+    this._dug = { p, str, bits: decodeDug(str), dirty: false };
+    return this._dug.bits;
+  }
+  _markDug(x, y) {
+    const d = this.dive;
+    if (!d || y < S_ROWS() || x < 0 || x >= d.cols || y >= d.rows) return;
+    const i = (y - S_ROWS()) * d.cols + x;
+    let bits = this.dugMap(d.planet);
+    if ((i >> 3) >= bits.length) { const grown = new Uint8Array(Math.ceil((d.cols * (d.rows - S_ROWS())) / 8)); grown.set(bits); bits = this._dug.bits = grown; }
+    if (d.dugNow) d.dugNow[i] = 1;
+    if (bits[i >> 3] & (1 << (i & 7))) return;
+    bits[i >> 3] |= 1 << (i & 7);
+    this._dug.dirty = true;
+    this.dugVer = (this.dugVer || 0) + 1;
+  }
+  _flushDug() {
+    const c = this._dug;
+    if (!c || !c.dirty) return;
+    c.str = this.meta.dug[c.p] = encodeDug(c.bits);
+    c.dirty = false;
+  }
   // Actions drop the events a step already delivered, so game.events right after an action holds
   // exactly that action's events. They also stay until the end of the next step() (see contract).
   _act() { this.events = this.events.slice(this._mark); this._mark = 0; }
@@ -539,6 +607,7 @@ export class Game {
       flags: { lowFuel: false, lowHull: false, record: false },
       stats: s,
       _heatAcc: 0, _heatT: 0, _coreAcc: 0, _coreT: 0, _blocked: -1,
+      dugNow: new Uint8Array(w.cols * (w.rows - S_ROWS())), // ground cells dug or passed this dive (1 per cell)
     };
     m.dives += 1;
     m.totalDives += 1;
@@ -660,9 +729,16 @@ export class Game {
   }
 
   // Can the pod act on (x, y) by drilling? (false for lava, high-tier bedrock, the floor, outside)
+  // The undrillable floor: the last row, and every non-core cell from the core's top row down.
+  isFloor(x, y) {
+    const d = this.dive;
+    if (y >= d.rows - 1) return true;
+    return d.coreTop != null && y >= d.coreTop && d.grid[this.idx(x, y)] === d.floorI;
+  }
+
   drillable(x, y) {
     const d = this.dive;
-    if (!this.inb(x, y) || y >= d.rows - 1) return false;
+    if (!this.inb(x, y) || this.isFloor(x, y)) return false;
     return canDrillTile(tileOf(d.grid[this.idx(x, y)]), d.stats);
   }
 
@@ -743,8 +819,10 @@ export class Game {
     pod.x = x; pod.y = y;
     if (dir !== 'down' || !pod.falling) pod.dir = dir;
     if (emitMove) this.emit('move', { x, y, dir });
+    this._markDug(x, y);
     this.reveal();
-    d.depth = depthOfRow(y);
+    // The core sits at the planet's full depth: nothing reads deeper than that.
+    d.depth = Math.min(depthOfRow(y), coreDepth(d.planet));
     if (d.depth > d.maxDepth) {
       d.maxDepth = d.depth;
       if (!d.flags.record && d.prevBest > 0 && d.maxDepth > d.prevBest) { d.flags.record = true; this.emit('depth-record', { depth: d.maxDepth }); }
@@ -817,7 +895,7 @@ export class Game {
     const chain = [];
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
       const nx = x + dx, ny = y + dy;
-      if ((!dx && !dy) || !this.inb(nx, ny) || ny >= d.rows - 1 || (nx === pod.x && ny === pod.y)) continue;
+      if ((!dx && !dy) || !this.inb(nx, ny) || this.isFloor(nx, ny) || (nx === pod.x && ny === pod.y)) continue;
       const k = KIND[d.grid[this.idx(nx, ny)]];
       if (k === 'gas') chain.push([nx, ny]);
       else if (k === 'dirt' && d.rng.next() < 0.55) this.digCell(nx, ny, false);
@@ -922,7 +1000,7 @@ export class Game {
     }
     if (cracked) {
       m.coreHp[p] = 0;
-      for (const i of d.coreCells) { d.grid[i] = EMPTY; d.hp[i] = 1; }
+      for (const i of d.coreCells) { d.grid[i] = EMPTY; d.hp[i] = 1; this._markDug(i % d.cols, (i / d.cols) | 0); }
       m.cracked[p] = true;
       d.pod.drilling = null;
       this.emit('core-crack', { planet: p });
@@ -980,7 +1058,7 @@ export class Game {
         }
         for (const [mx, my] of opts) {
           const nx = c.x + mx, ny = c.y + my;
-          if (!this.inb(nx, ny) || ny < S + 2 || ny >= d.rows - 1) continue;
+          if (!this.inb(nx, ny) || ny < S + 2 || this.isFloor(nx, ny)) continue;
           if (nx === pod.x && ny === pod.y) continue;
           if (d.critters.some((o) => o !== c && o.x === nx && o.y === ny)) continue;
           const ni = this.idx(nx, ny);
@@ -1019,7 +1097,7 @@ export class Game {
     let coreTouched = false;
     for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
       const x = pod.x + dx, y = pod.y + dy;
-      if (!this.inb(x, y) || (!dx && !dy) || y >= d.rows - 1) continue;
+      if (!this.inb(x, y) || (!dx && !dy) || this.isFloor(x, y)) continue;
       const i = this.idx(x, y);
       const c = this.critterAt(x, y);
       if (c) this.killCritter(c);
@@ -1060,6 +1138,7 @@ export class Game {
       m.stats.wrecks += 1;
     }
     this.lastHaul = this._settle(d, reason);
+    this._flushDug();
     this.lastDive = d;
     this.dive = null;
     this.phase = 'base';
@@ -1115,6 +1194,7 @@ export class Game {
     if (!m.won && m.planet < n - 1) {
       m.planet += 1;
       m.dives = 0;
+      m.dug[m.planet] = ''; this._dug = null; this.lastDive = null;
       this.emit('launch', { planet: m.planet });
       return true;
     }
@@ -1128,6 +1208,7 @@ export class Game {
     m.coreHp[ep] = max;
     m.cracked[ep] = false;
     m.dives = 0;
+    m.dug[ep] = ''; this._dug = null; this.lastDive = null;
     if (first) this.emit('win', { dives: m.totalDives });
     else this.emit('launch', { planet: ep, endless: m.endless });
     return true;
