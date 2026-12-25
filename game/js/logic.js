@@ -4,7 +4,7 @@
 // crate, ore, artifact, fossil, core) and the default tile ids 'rock' and 'bedrock'.
 import {
   WORLD, CORE_BEAT, TILES, TILE_IDS, PLANETS, UPGRADES, PERKS, ARTIFACTS, FOSSILS, CRITTERS, ENDLESS,
-  levelCost, perkCost as perkCostOf, computeStats, STAT_INFO,
+  levelCost, perkCost as perkCostOf, computeStats, STAT_INFO, FRACTION_STATS,
 } from './data.js';
 import { makeRng } from './rng.js';
 
@@ -460,7 +460,38 @@ export class Game {
     this._droneAcc = save?.droneAcc || 0; // fractional drone credits not yet paid
     this._droneTimer = 0;
     this.recovered = null; // the haul of a dive that was cut off by a reload (banked from save.dive)
+    this.refunded = this.refundDeadLevels(); // credits paid back for levels that did nothing (old saves)
     if (save?.dive) this.bankDive(save.dive);
+  }
+
+  // A level whose stat is already at its cap (e.g. Heat Shield at 90% with the Ember Crown) does nothing.
+  // Such levels cannot be bought; levels bought before this rule are refunded once, on load.
+  refundDeadLevels() {
+    let paid = 0;
+    for (const u of UPGRADES) {
+      if (!FRACTION_STATS.includes(u.stat)) continue; // only capped stats (heat shield, gas filter, armor...)
+      let lvl = this.upgradeLevel(u.id);
+      while (lvl > 0) {
+        const below = this._statsOf({ ...this.meta.upgrades, [u.id]: lvl - 1 }, this.meta.perks, this.meta.artifacts)[u.stat];
+        const at = this._statsOf(this.meta.upgrades, this.meta.perks, this.meta.artifacts)[u.stat];
+        if (Math.abs(at - below) > 1e-9) break;
+        if (lvl === 1 && UPGRADES.some((x) => x.requires?.includes(u.id) && this.upgradeLevel(x.id) > 0)) break; // still unlocks others
+        lvl -= 1;
+        this.meta.upgrades[u.id] = lvl;
+        paid += levelCost(u.cost, lvl);
+      }
+    }
+    if (paid > 0) this.meta.credits += paid;
+    return paid;
+  }
+  atCap(id) {
+    const u = this.upgradeDef(id);
+    if (!u) return false;
+    const lvl = this.upgradeLevel(id);
+    if (lvl >= (u.max ?? 1) || !FRACTION_STATS.includes(u.stat)) return false;
+    const now = this.stats()[u.stat];
+    const next = this._statsOf({ ...this.meta.upgrades, [id]: lvl + 1 }, this.meta.perks, this.meta.artifacts)[u.stat];
+    return Math.abs(next - now) <= 1e-9;
   }
 
   static fromJSON(obj) { return new Game({ save: typeof obj === 'string' ? JSON.parse(obj) : obj }); }
@@ -596,7 +627,7 @@ export class Game {
     const u = this.upgradeDef(id);
     if (!u) return Infinity;
     const l = this.upgradeLevel(id);
-    if (l >= (u.max ?? 1)) return Infinity;
+    if (l >= (u.max ?? 1) || this.atCap(id)) return Infinity;
     return levelCost(u.cost, l);
   }
   canBuy(id) { return this.phase === 'base' && this.isUnlocked(id) && this.meta.credits >= this.upgradeCost(id); }
@@ -1304,7 +1335,7 @@ export class Game {
     d.bombsUsed += 1;
     const r = Math.max(1, s.bombRadius ?? 1);
     this.emit('bomb', { x: pod.x, y: pod.y, r });
-    let coreTouched = false;
+    let coreTouched = false, lavaAt = null;
     for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
       const x = pod.x + dx, y = pod.y + dy;
       if (!this.inb(x, y) || (!dx && !dy) || this.isFloor(x, y)) continue;
@@ -1312,7 +1343,8 @@ export class Game {
       const c = this.critterAt(x, y);
       if (c) this.killCritter(c);
       const k = KIND[d.grid[i]];
-      if (k === 'empty' || k === 'lava') continue;
+      if (k === 'lava') { lavaAt = lavaAt || { x, y, tile: TILE_IDS[d.grid[i]] }; continue; }
+      if (k === 'empty') continue;
       if (k === 'core') { coreTouched = true; continue; }
       if (k === 'bedrock' && (s.drillTier + 1 + (s.bombTier || 0)) < (tileOf(d.grid[i]).tier ?? 2)) continue;
       if (k === 'gas') { const tid = TILE_IDS[d.grid[i]]; d.grid[i] = EMPTY; d.hp[i] = 1; d.cells += 1; this.emit('dug', { x, y, tile: tid }); continue; }
@@ -1324,6 +1356,8 @@ export class Game {
       const chunk = Math.max(10, (s.bombCore ?? 0.03) * d.coreMax);
       this.damageCore(chunk, true);
     }
+    // lava never breaks, not even to a bomb: say so instead of letting the player try again
+    if (lavaAt && !d.over) this.emit('blocked', { ...lavaAt, reason: 'lava', need: null, bomb: false, byBomb: true });
     pod.drilling = null;
     if (!d.over) this.reveal();
     return true;

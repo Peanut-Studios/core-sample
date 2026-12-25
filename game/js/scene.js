@@ -575,7 +575,7 @@ export class Scene {
     this.blockAt = inside ? { x: e.x, y: e.y, reason, t: this.t } : null;
     const need = e.need;
     const needTxt = need == null ? '' : typeof need === 'number' ? `TIER ${need} DRILL` : String(need).toUpperCase();
-    const msg = { tier: needTxt ? `BEDROCK\nNEEDS ${needTxt}` : 'BEDROCK\nTOO HARD', lava: 'LAVA\nCAN\'T DRILL', up: 'CAN\'T DRILL UP', floor: 'SOLID FLOOR' }[reason];
+    const msg = { tier: needTxt ? `BEDROCK\nNEEDS ${needTxt}` : 'BEDROCK\nTOO HARD', lava: e.byBomb ? 'LAVA\nBOMB-PROOF' : 'LAVA\nNEVER BREAKS', up: 'CAN\'T DRILL UP', floor: 'SOLID FLOOR' }[reason];
     if (!msg) return;
     if (msg === this.blockMsg && this.t - this.blockMsgT < 2.5) return;
     if (this.t - this.blockMsgT < 0.9) return;
