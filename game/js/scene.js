@@ -124,7 +124,7 @@ export class Scene {
     const cx = (x) => x * C + C / 2;
     for (const e of events) {
       switch (e.type) {
-        case 'dive-start': this.newDive(); break;
+        case 'dive-start': this.newDive(); this.beatN = 0; break;
         case 'drill': {
           this.vib = 0.12;
           if (this.t - this.lastDrill > 0.05) {
@@ -240,6 +240,25 @@ export class Scene {
           break;
         }
         case 'core-crack': this.startCrack(); break;
+        case 'core-warn':
+          this.beatN = (this.beatN || 0) + 1;
+          if (this.beatN <= 3 && this.game?.touchingCore?.()) this.podFloat('HEAT PULSE: BACK OFF', 'block', P.a);
+          break;
+        case 'core-pulse': {
+          const c = this.core;
+          if (c) {
+            const R = coreRadius(c);
+            this.ring(c.cx, c.cy, P.a, 260, 0.55, 6);
+            this.ring(c.cx, c.cy, P.dark, 200, 0.5, 2.5);
+            for (let i = 0; i < 18; i++) { const a = Math.random() * TAU; this.chip(c.cx + Math.cos(a) * R, c.cy + Math.sin(a) * R, i % 2 ? P.a : P.paper, 3, 0.8); }
+          }
+          this.shake = Math.max(this.shake, e.hit ? 9 : 4);
+          this.white = Math.max(this.white, e.hit ? 0.45 : 0.2);
+          break;
+        }
+        case 'core-open':
+          if ((this.beatN || 0) <= 3) this.podFloat(`SEAMS OPEN: x${e.mult} DAMAGE`, 'record', P.b);
+          break;
         case 'launch': case 'win': this.white = 1; this.caches = {}; break;
         case 'buy': this.caches.baseKey = null; break;
         case 'drone-income':
@@ -1615,6 +1634,7 @@ export class Scene {
     }
     this.drawCoreBody(ctx, d);
     this.drawCoreLight(ctx, dmg);
+    this.drawCoreBeat(ctx, d.coreBeat);
     if (dmg > 0.5 && live > 0 && Math.random() < dmg * 0.5) {
       const R = coreRadius(c), cr = c.cracks[(Math.random() * c.cracks.length) | 0];
       const [u, v] = cr[cr.length - 1];
@@ -1668,6 +1688,39 @@ export class Scene {
     rg.addColorStop(1, rgba(light, 0));
     ctx.fillStyle = rg;
     ctx.beginPath(); ctx.arc(c.cx, c.cy, SR * (1.2 + dmg * 0.8), 0, TAU); ctx.fill();
+    ctx.restore();
+  }
+
+  // The heartbeat: a warning ring that closes in on the core and a halftone flush that deepens,
+  // then (after the pulse) open seams: a bright rim that flickers while drilling does double damage.
+  drawCoreBeat(ctx, b) {
+    const c = this.core, P = this.pal;
+    if (!c || !b) return;
+    const R = coreRadius(c);
+    ctx.save();
+    if (b.phase === 'warn') {
+      const k = b.k, beat = 0.5 + 0.5 * Math.sin(this.t * (10 + k * 26));
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = halftone(ctx, P.a, 0.2 + 0.55 * k * (0.6 + 0.4 * beat), this.k, ANGLE.a, 2.2);
+      ctx.beginPath(); ctx.arc(c.cx, c.cy, R * 1.02, 0, TAU); ctx.fill();
+      ctx.strokeStyle = P.a; ctx.lineWidth = 2 + k * 4;
+      ctx.setLineDash([6, 5]); ctx.lineDashOffset = -this.t * 40;
+      ctx.beginPath(); ctx.arc(c.cx, c.cy, R + 8 + (1 - k) * 70, 0, TAU); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = P.dark; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(c.cx, c.cy, R + 8 + (1 - k) * 70 + 4, 0, TAU); ctx.stroke();
+    } else if (b.phase === 'open') {
+      const fade = 1 - b.k, flick = 0.7 + 0.3 * Math.sin(this.t * 31);
+      const light = mixHex(P.paper, '#ffffff', 0.85);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.strokeStyle = rgba(light, 0.85 * fade * flick); ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.arc(c.cx, c.cy, R * 0.98, 0, TAU); ctx.stroke();
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.strokeStyle = P.b; ctx.lineWidth = 2;
+      ctx.setLineDash([3, 4]); ctx.lineDashOffset = this.t * 30;
+      ctx.beginPath(); ctx.arc(c.cx, c.cy, R + 5, 0, TAU); ctx.stroke();
+      ctx.setLineDash([]);
+    }
     ctx.restore();
   }
 

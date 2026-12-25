@@ -175,6 +175,22 @@ export class Bot {
       if (Math.abs(dx) + Math.abs(dy) !== 1) continue;
       return this.hold(dx < 0 ? 'left' : dx > 0 ? 'right' : dy > 0 ? 'down' : 'up');
     }
+    // The core beats: back off one cell when it warns (a person reacts in ~0.35 s), wait out the pulse
+    // hovering, and drill (or bomb) hard while its seams are open.
+    const beat = d.coreBeat;
+    if (beat && beat.phase === 'warn' && beat.t >= 0.35) {
+      if (game.touchingCore()) {
+        const up = here - cols;
+        if (p.y > 0 && KIND[d.grid[up]] === 'empty') return this.hold('up');
+        for (const [dir, dx] of [['left', -1], ['right', 1]]) {
+          const c = here + dx;
+          if (p.x + dx >= 0 && p.x + dx < cols && KIND[d.grid[c]] === 'empty' && KIND[d.grid[c + cols]] !== 'empty') return this.hold(dir);
+        }
+      } else if (p.y >= d.coreTop - 3) return this.hold(null);
+    }
+    if (beat && beat.phase === 'open' && d.bombs > 0 && this.bombCool <= 0 && game.touchingCore() && p.y < d.coreTop) {
+      this.bombCool = 1.2; this.path = null; return { type: 'bomb' };
+    }
     if (here !== this.lastCell) {
       this.lastCell = here; this.moves++; this.stuck = 0;
       // Follow the planned path: drop the steps already taken.

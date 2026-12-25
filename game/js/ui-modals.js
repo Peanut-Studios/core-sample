@@ -101,10 +101,10 @@ export class Modals {
     const p = PLANETS[pi];
     const g = this.game;
     const how = first ? `<div class="intro-how">
-        <div>${ci('drill')}<b>Hold a direction</b><span>to drill. Up only through open tunnels.</span></div>
-        <div>${ci('fuel-tank')}<b>Fuel drains</b><span>Run dry and the winch hauls you up. You keep the ore.</span></div>
+        <div>${ci('drill')}<b>Hold a direction</b><span>to drill. Up is slower. After flying up you hover; press Down to drop.</span></div>
+        <div>${ci('fuel-tank')}<b>Fuel drains</b><span>1 a second, more while drilling. Run dry and the winch hauls you up but drops 30% of the cargo. Press <kbd>E</kbd> in time to keep it all.</span></div>
         <div>${ci('coins')}<b>Sell, upgrade</b><span>Spend credits on the rig and go deeper.</span></div>
-        <div>${ci('planet-core')}<b>Crack the core</b><span>Its damage stays between dives.</span></div>
+        <div>${ci('planet-core')}<b>Crack the core</b><span>It fights back: back off when it glows, dive in while its seams are open. Damage stays between dives.</span></div>
       </div>` : '';
     this.show('intro', `
       <div class="next-world">${orb(pi)}<div><div class="kicker">World ${pi + 1} of ${PLANETS.length}${g.meta.endless ? ` &middot; endless ${g.meta.endless}` : ''}</div><div class="nw-name">${riso(p.name.toUpperCase())}</div><div class="nw-blurb">${esc(p.blurb)}</div></div></div>
@@ -372,7 +372,7 @@ function statLine(a) {
   const n = names[a.stat] || a.stat;
   if (a.mode === 'mul') return `${a.per > 0 ? '+' : ''}${Math.round(a.per * 100)}% ${n}`;
   if (['gasFilter', 'armor', 'heatShield', 'oreMult', 'crateBonus', 'fuelCellBonus', 'coreDmg'].includes(a.stat)) return `+${Math.round(a.per * 100)}% ${n}`;
-  return `+${a.per} ${n}${a.stat === 'fuelMax' ? ' s' : ''}`;
+  return `+${a.per} ${n}`;
 }
 
 // Counts a number up in an element, calling tick on each visible change.

@@ -3,7 +3,7 @@
 // content ids except generic tile kinds (empty, dirt, rock, bedrock, gas, lava, ice, fuel,
 // crate, ore, artifact, fossil, core) and the default tile ids 'rock' and 'bedrock'.
 import {
-  WORLD, TILES, TILE_IDS, PLANETS, UPGRADES, PERKS, ARTIFACTS, FOSSILS, CRITTERS, ENDLESS,
+  WORLD, CORE_BEAT, TILES, TILE_IDS, PLANETS, UPGRADES, PERKS, ARTIFACTS, FOSSILS, CRITTERS, ENDLESS,
   levelCost, perkCost as perkCostOf, computeStats, STAT_INFO,
 } from './data.js';
 import { makeRng } from './rng.js';
@@ -855,6 +855,8 @@ export class Game {
     this.stepCritters(dt);
     if (d.over) return;
     this.stepIce(dt);
+    if (d.over) return;
+    this.stepCore(dt);
     // smooth position
     if (pod.move) {
       const mv = pod.move, k = Math.min(1, mv.t / mv.total);
@@ -899,7 +901,9 @@ export class Game {
         else if (this.drillable(tx, ty)) hold = true;
       }
     }
-    if (below && !hold) {
+    // After flying up the pod hovers where it stopped; only Down, or stepping sideways off, drops it.
+    if (inp === 'down') pod.hover = false;
+    if (below && !hold && !pod.hover) {
       if (!pod.falling) { pod.falling = true; this.emit('fall', { x: pod.x, y: pod.y }); }
       pod.drilling = null; pod.blocked = null;
       this.moveTo(pod.x, pod.y + 1, 'down', s.moveTime / 2, false);
@@ -975,6 +979,7 @@ export class Game {
     const d = this.dive, pod = d.pod;
     pod.move = { fx: pod.fx, fy: pod.fy, t: 0, total: time };
     pod.x = x; pod.y = y;
+    pod.hover = dir === 'up';
     if (dir !== 'down' || !pod.falling) pod.dir = dir;
     if (emitMove) this.emit('move', { x, y, dir });
     this._markDug(x, y);
@@ -1145,9 +1150,48 @@ export class Game {
     }
     pod.drilling.x = x; pod.drilling.y = y;
     pod.drilling.t += dt;
-    this.damageCore(s.drillPower * dt * s.coreDmg);
+    this.damageCore(s.drillPower * dt * s.coreDmg * this.coreMult());
     if (!d.over) this.emit('drill', { x, y, tile: pod.drilling.tile, progress: 1 - m.coreHp[p] / d.coreMax });
   }
+
+  // The core fights back. Once the pod is near it beats: CORE_BEAT.calm s, then CORE_BEAT.warn s of
+  // warning ('core-warn'), then a heat pulse ('core-pulse') that hurts a pod touching it for
+  // CORE_BEAT.hurt x hullMax, then CORE_BEAT.open s with its seams exposed ('core-open'): drilling or a
+  // bomb then does CORE_BEAT.mult x damage. d.coreBeat = { phase: 'calm'|'warn'|'open', t, k (0..1 in phase) }.
+  stepCore(dt) {
+    const d = this.dive, m = this.meta, p = d.planet;
+    if (!d.coreCells || !d.coreCells.length || !(m.coreHp[p] > 0)) { d.coreBeat = null; return; }
+    const pod = d.pod;
+    if (!d.coreBeat) {
+      if (pod.y < d.coreTop - CORE_BEAT.wake) return;
+      d.coreBeat = { phase: 'calm', t: 0, k: 0 };
+      this.emit('core-wake', {});
+    }
+    const b = d.coreBeat, len = CORE_BEAT[b.phase];
+    b.t += dt;
+    if (b.t >= len) {
+      b.t -= len;
+      if (b.phase === 'calm') { b.phase = 'warn'; this.emit('core-warn', { time: CORE_BEAT.warn }); }
+      else if (b.phase === 'warn') {
+        b.phase = 'open';
+        const hit = this.touchingCore();
+        this.emit('core-pulse', { hit });
+        if (hit) this.hurt(Math.max(1, Math.round(CORE_BEAT.hurt * d.hullMax)), 'core');
+        if (d.over) return;
+        this.emit('core-open', { time: CORE_BEAT.open, mult: CORE_BEAT.mult });
+      } else b.phase = 'calm';
+    }
+    b.k = Math.min(1, b.t / CORE_BEAT[b.phase]);
+  }
+  touchingCore() {
+    const d = this.dive, pod = d.pod;
+    for (const i of d.coreCells) {
+      const x = i % d.cols, y = (i / d.cols) | 0;
+      if (Math.abs(x - pod.x) <= 1 && Math.abs(y - pod.y) <= 1) return true;
+    }
+    return false;
+  }
+  coreMult() { const b = this.dive?.coreBeat; return b && b.phase === 'open' ? CORE_BEAT.mult : 1; }
 
   damageCore(dmg, force = false) {
     const d = this.dive, m = this.meta, p = d.planet;
@@ -1250,7 +1294,7 @@ export class Game {
   }
 
   // A bomb clears the (2r+1)^2 square around the pod: every tile except lava, bedrock above
-  // drillTier + 1 + bombTier (a bomb always reaches one tier past the drill), the core (which takes max(20, 5%) x coreDmg x bombCore instead) and the floor. Gas is vented safely; ores, pickups and relics are collected.
+  // drillTier + 1 + bombTier (a bomb always reaches one tier past the drill), the core (which takes max(10, bombCore x its HP) instead) and the floor. Gas is vented safely; ores, pickups and relics are collected.
   bomb() {
     this._act();
     if (this.phase !== 'dive' || !this.dive || this.dive.over) return false;
@@ -1276,7 +1320,8 @@ export class Game {
       if (d.over) return true;
     }
     if (coreTouched) {
-      const chunk = Math.max(20, 0.05 * d.coreMax) * s.coreDmg * (s.bombCore ?? 1);
+      // a fixed share of the core (not scaled by Core Breaker, or late bomb stacks would skip the fight)
+      const chunk = Math.max(10, (s.bombCore ?? 0.03) * d.coreMax);
       this.damageCore(chunk, true);
     }
     pod.drilling = null;

@@ -257,10 +257,10 @@ export class UI {
     if (!events || !events.length || !this.game) return;
     for (const e of events) {
       switch (e.type) {
-        case 'dive-start': this.setPhase('dive'); this._cargoPrev = 0; this.lastHurt = null; this._dugN = 0; this._upT = 0; this.hints.show('drill', { delay: 500 }); break;
+        case 'dive-start': this.setPhase('dive'); this._cargoPrev = 0; this.lastHurt = null; this._dugN = 0; this._upN = 0; this.hints.show('drill', { delay: 500 }); break;
         case 'dug': if (++this._dugN === 5) { this.hints.hide('drill'); this.hints.show('sideways'); } break;
-        case 'move': if (e.dir === 'up') this._upT = performance.now(); break;
-        case 'fall': if (this._upT && performance.now() - this._upT < 1500) { this._upT = 0; this.hints.show('sink'); } break;
+        case 'move': if (e.dir === 'up' && ++this._upN === 2) this.hints.show('hover'); break;
+        case 'core-wake': this.hints.show('core'); break;
         case 'blocked': this.onBlocked(e); break;
         case 'ore': this._flashOre = e.ore; break;
         case 'cargo-full': if (!this.diveFlags.full) { this.diveFlags.full = true; this.banner('CARGO FULL', 'Head deeper for better ore, or surface', 'bad'); } break;

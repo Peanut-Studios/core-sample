@@ -452,7 +452,7 @@ requestAnimationFrame(frame);
 // Hooks for the browser smoke test (tests/smoke.mjs). Keep these.
 window.__pw = {
   get game() { return state.game || boot; },
-  state, saves, save, codes, start: newGame, cont: () => continueGame(), dive, buy, buyPerk, surface, bomb, launch, ui, scene, audio,
+  state, saves, save, codes, start: newGame, cont: (obj) => continueGame(obj), dive, buy, buyPerk, surface, bomb, launch, ui, scene, audio,
   setInput: (dir) => state.game?.setInput(dir),
 };
 document.body.dataset.ready = '1';

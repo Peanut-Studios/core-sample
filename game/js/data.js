@@ -24,6 +24,11 @@ export const WORLD = {
   upDrill: 1.5,    // drilling up into a solid cell takes this many times the normal drill time
 };
 
+// The core's heartbeat (logic.stepCore): it wakes when the pod is within `wake` rows of its top,
+// then loops calm -> warn -> pulse -> open. The pulse hurts a pod touching it for hurt x hullMax;
+// while open its seams are exposed and drilling or a bomb does mult x damage.
+export const CORE_BEAT = { wake: 3, calm: 3.0, warn: 1.0, open: 1.8, mult: 2, hurt: 0.3 };
+
 export const INKS = { paper: '#f2ead8', black: '#1d1a24' };
 
 // Base stats of the pod before any upgrade. Upgrades/perks/artifacts change these via { stat, per, mode }:
@@ -49,7 +54,7 @@ export const BASE_STATS = {
   bombs: 0,          // bombs per dive
   bombRadius: 1,     // 1 = 3x3, 2 = 5x5, 3 = 7x7. Bombs clear everything except lava and core blocks.
   bombTier: 0,       // bombs clear bedrock up to drillTier + 1 + bombTier (one tier past the drill)
-  bombCore: 0.2,     // a bomb touching the core deals max(20, 5% of core HP) x coreDmg x bombCore (0.2 => ~1% per bomb)
+  bombCore: 0.012,   // a bomb touching the core deals max(10, bombCore x core HP): 1.2% per bomb (10 HP on Ferrum)
   heatShield: 0,     // 0..0.9 fraction of heat (lava, acid) damage blocked
   gasFilter: 0,      // 0..0.9 fraction of gas and spore damage blocked
   armor: 0,          // 0..0.9 fraction of critter damage blocked

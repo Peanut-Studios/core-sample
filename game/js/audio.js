@@ -23,7 +23,7 @@ const RATE = {
   dug: 0.045, ore: 0.03, 'cargo-full': 0.8, 'fuel-cell': 0.12, crate: 0.12, fossil: 0.4, artifact: 0.6,
   gas: 0.12, heat: 0.4, hurt: 0.14, 'critter-hit': 0.09, 'critter-kill': 0.08, bomb: 0.12, fall: 0.25,
   land: 0.12, blocked: 0.45, 'low-fuel': 1.5, 'low-hull': 2.0, 'depth-record': 1.5, 'core-hit': 0.27,
-  'core-crack': 2, 'dive-start': 0.8, 'dive-end': 0.8, buy: 0.08, perk: 0.1, launch: 1.5, win: 3,
+  'core-crack': 2, 'core-warn': 0.5, 'core-pulse': 0.5, 'core-open': 0.5, 'dive-start': 0.8, 'dive-end': 0.8, buy: 0.08, perk: 0.1, launch: 1.5, win: 3,
   'drone-income': 5, wreck: 1,
   'ui-click': 0.03, 'ui-deny': 0.12, 'ui-open': 0.08, 'ui-close': 0.08, 'ui-tally': 0.035, 'ui-toast': 0.25,
 };
@@ -32,7 +32,7 @@ const RATE = {
 const TRIM = {
   dug: 1.5, ore: 2.2, 'cargo-full': 1.1, 'fuel-cell': 1.25, crate: 1.4, fossil: 1, artifact: 1, gas: 1.3, heat: 1.1,
   hurt: 1.7, 'critter-hit': 2.2, 'critter-kill': 1, bomb: 1.25, fall: 2.5, land: 1.4, blocked: 1.7, 'low-fuel': 0.9,
-  'low-hull': 0.7, 'depth-record': 0.8, 'core-hit': 1, 'core-crack': 1, 'dive-start': 0.5, 'dive-end': 0.5,
+  'low-hull': 0.7, 'depth-record': 0.8, 'core-hit': 1, 'core-crack': 1, 'core-warn': 1, 'core-pulse': 1, 'core-open': 1, 'dive-start': 0.5, 'dive-end': 0.5,
   buy: 1.3, perk: 1.1, launch: 1, win: 1.25, 'drone-income': 5,
   click: 9, deny: 0.4, open: 1.05, close: 1.05, tally: 12, toast: 0.9,
 };
@@ -462,6 +462,9 @@ export class Audio {
       case 'depth-record': this._sRecord(t); break;
       case 'core-hit': this._sCoreHit(t, e); break;
       case 'core-crack': this._sCrack(t); break;
+      case 'core-warn': this._sCoreWarn(t, e.time || 1); break;
+      case 'core-pulse': this._sBoom(t, e.hit ? 0.9 : 0.55); this._sCorePulse(t); break;
+      case 'core-open': this._sCoreOpen(t); break;
       case 'dive-start': this._sWinch(t, true); break;
       case 'dive-end':
         if (e.reason !== 'core') this._sWinch(t, false);   // on a crack, the crack is the dive's ending
@@ -757,6 +760,25 @@ export class Audio {
       this._tone({ t: t + i * 0.24, f: 520, f2: 940, glide: 0.2, lin: true, type: 'sawtooth', dur: 0.22, gain: 0.3, a: 0.006, hold: 0.14, filter: 'lowpass', ff: 2400, q: 2 });
       this._tone({ t: t + i * 0.24, f: 260, f2: 470, glide: 0.2, lin: true, type: 'square', dur: 0.22, gain: 0.12, a: 0.006, hold: 0.14, filter: 'lowpass', ff: 1200 });
     }
+  }
+
+  // The core's heartbeat. Warn: a rising, quickening throb over its whole warning time, so the
+  // ear knows when to back off. Pulse: a deep heat whoomph. Open: a bright two-note chime.
+  _sCoreWarn(t, len) {
+    this._tone({ t, f: 70, f2: 220, glide: len, type: 'sawtooth', dur: len + 0.05, gain: 0.22, a: 0.08, hold: len * 0.8, filter: 'lowpass', ff: 300, ff2: 2200, fglide: len, q: 6 });
+    for (let i = 0, at = 0; at < len - 0.05; i++) {
+      this._kick(t + at, 120 + i * 10, 45, 0.45 + 0.07 * i, 0.12);
+      at += Math.max(0.08, 0.3 * Math.pow(0.78, i));
+    }
+  }
+  _sCorePulse(t) {
+    this._noise({ t, dur: 0.6, gain: 0.6, filter: 'lowpass', ff: 2400, ff2: 180, q: 1, send: 0.3 });
+    this._tone({ t, f: 60, f2: 32, type: 'sine', dur: 0.55, gain: 0.5 });
+  }
+  _sCoreOpen(t) {
+    const f1 = this._pent(12, 3), f2 = this._pent(14, 3);
+    this._bell(t + 0.02, f1, 0.28, 0.6, 3.01, 0.3, 1.2);
+    this._bell(t + 0.1, f2, 0.3, 0.8, 3.01, 0.35, 1.2);
   }
 
   _sRecord(t) {

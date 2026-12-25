@@ -70,7 +70,8 @@ export function statText(stat, v) {
   if (PCT.has(stat)) return `${Math.round(v * 100)}%`;
   if (MULT.has(stat)) return `x${(Math.round(v * 100) / 100).toFixed(2)}`;
   if (stat === 'moveTime') return `${v.toFixed(3)} s/cell`;
-  if (stat === 'fuelMax' || stat === 'reserveFuel') return `${Math.round(v)} s`;
+  // fuel is units, not seconds: idle burn is 1/s and drilling burns more
+  if (stat === 'fuelMax' || stat === 'reserveFuel') return `${Math.round(v)} fuel`;
   if (stat === 'drillFuel' || stat === 'fuelDrain') return `${v.toFixed(2)}/s`;
   if (stat === 'hullRegen') return `${v.toFixed(1)}/s`;
   if (stat === 'droneRate') return `$${(v * 1000).toFixed(2)}/km`;

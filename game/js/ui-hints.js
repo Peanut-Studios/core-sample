@@ -8,8 +8,9 @@ const SHOW_MS = 11000;
 
 export const HINTS = {
   drill: { icon: 'drill', title: 'HOLD TO DRILL', html: 'Hold <kbd>&darr;</kbd> or <kbd>S</kbd> to drill down. Let go to stop.' },
-  sideways: { icon: 'mining', title: 'ANY DIRECTION', html: '<kbd>&larr;</kbd> <kbd>&rarr;</kbd> drill sideways for ore. <kbd>&uarr;</kbd> climbs back up through open tunnels.' },
-  sink: { icon: 'falling', title: 'YOU SINK', html: 'Let go of <kbd>&uarr;</kbd> and the pod sinks. Keep <kbd>&uarr;</kbd> held while you steer sideways.' },
+  sideways: { icon: 'mining', title: 'ANY DIRECTION', html: '<kbd>&larr;</kbd> <kbd>&rarr;</kbd> drill sideways for ore. <kbd>&uarr;</kbd> flies up open tunnels, or drills up (slower).' },
+  hover: { icon: 'falling', title: 'YOU HOVER', html: 'Let go of <kbd>&uarr;</kbd> and the pod stays where it is. Steer sideways, or <kbd>&darr;</kbd> to drop.' },
+  core: { icon: 'planet-core', title: 'THE CORE FIGHTS BACK', html: 'When it glows red, back off one cell. Right after the heat pulse its seams are open: drill for double damage.' },
   surface: { icon: 'return-arrow', title: 'THE WAY BACK', html: '<kbd>E</kbd> surfaces with everything. Run dry and the winch hauls you up, but part of the cargo is lost.' },
   bedrock: { icon: 'stone-block', title: 'BEDROCK', html: 'Dark hatched blocks will not drill yet. Go around, or blast them with a bomb (<kbd>SPACE</kbd>).' },
 };
