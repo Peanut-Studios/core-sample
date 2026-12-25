@@ -80,3 +80,42 @@ export function statText(stat, v) {
   if (stat === 'oreSense' || stat === 'artifactSense' || stat === 'radar') return `${Math.round(v)} cells`;
   return Number.isInteger(v) ? `${v}` : `${Math.round(v * 100) / 100}`;
 }
+
+// One rounding rule for the core everywhere (HUD, dive panel, haul card): the floor of the remaining
+// percentage, but never 0% while any HP is left (0% means cracked).
+export function corePct(hp, max) {
+  if (!(max > 0)) return 0;
+  const f = Math.max(0, Math.min(1, hp / max));
+  const p = Math.floor(f * 100 + 1e-9);
+  return hp > 0 && p < 1 ? 1 : p;
+}
+
+// A stat in the units the player feels (tooltips): seconds per dirt cell, fuel units, slots, credits/s.
+// ctx: { dirtHard, droneRate(stats) }. Falls back to statText for anything else.
+export function unitText(stat, v, ctx = {}) {
+  if (v == null || Number.isNaN(v)) return '-';
+  const r2 = (n) => (Math.round(n * 100) / 100).toFixed(2);
+  switch (stat) {
+    case 'drillPower': return `${r2((ctx.dirtHard || 1) / v)} s per dirt cell`;
+    case 'fuelMax': return `${Math.round(v)} fuel`;
+    case 'reserveFuel': return `+${Math.round(v)} fuel once`;
+    case 'drillFuel': return `+${r2(v)} fuel/s drilling`;
+    case 'fuelDrain': return `${r2(v)} fuel/s`;
+    case 'hullMax': return `${Math.round(v)} hull`;
+    case 'cargoMax': return `${Math.floor(v + 1e-9)} slots`;
+    case 'bombs': return `${Math.round(v)} bomb${Math.round(v) === 1 ? '' : 's'}/dive`;
+    case 'drones': return `${Math.round(v)} drone${Math.round(v) === 1 ? '' : 's'}`;
+    case 'hullRegen': return `${r2(v)} hull/s`;
+    case 'moveTime': return `${r2(v)} s per open cell`;
+    case 'wreckKeep': return `keep ${Math.round(v * 100)}%`;
+    case 'oreMult': return `x${r2(v)} ore price`;
+    default: return statText(stat, v);
+  }
+}
+// Credits per second, short: 0.04/s, 0.4/s, 12/s, 1,234/s.
+export function rateText(r) {
+  r = Number(r) || 0;
+  if (r >= 10) return `${fmt(r)}/s`;
+  if (r >= 1) return `${r.toFixed(1)}/s`;
+  return `${r.toFixed(2)}/s`;
+}

@@ -213,6 +213,102 @@ try {
   check(overflow <= 2, `the narrow layout has no sideways scroll (${overflow}px)`);
   await narrow.close();
 
+  // ---------------------------------------------------------------- keyboard flow, the whole rig, the wreck card
+  // A wrecked dive with many kinds of ore: the card must fit with CONTINUE fully in view, and say what did it.
+  async function wreckCard(pg) {
+    await pg.evaluate(() => { const m = window.__pw.ui.modals; while (m.current) m.cont(); window.__pw.dive(); });
+    await pg.waitForTimeout(300);
+    await pg.evaluate(() => {
+      const g = window.__pw.game, d = g.dive;
+      d.cargo = { copper: 6, iron: 4, quartz: 2, silver: 2 }; d.cargoCount = 14; d.found.crates = 40; d.bounty = 25;
+      d.hull = 1;
+      if (typeof g.hurt === 'function') g.hurt(50, 'gas'); else g.endDive('wreck');
+    });
+    await pg.waitForTimeout(3200);
+    return pg.evaluate(() => {
+      const b = document.querySelector('.m-haul [data-act="continue"]')?.getBoundingClientRect();
+      const txt = document.getElementById('modalCard')?.textContent || '';
+      return { inView: !!b && b.top >= 0 && b.left >= 0 && b.bottom <= window.innerHeight && b.right <= window.innerWidth, reason: window.__pw.game.lastHaul?.reason, cause: /Wrecked by /.test(txt), box: b && [Math.round(b.top), Math.round(b.bottom), window.innerHeight] };
+    });
+  }
+  for (const vp of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
+    const kp = await newPage(vp);
+    await open(kp, 'seed=4242&fresh');
+    await kp.click('[data-act="new"]');
+    await kp.waitForTimeout(400);
+    await kp.keyboard.press('Enter'); // closes the intro card
+    await kp.waitForTimeout(300);
+    const tag = `${vp.width}x${vp.height}`;
+    if (vp.width === 1280) {
+      check(await kp.evaluate(() => !window.__pw.ui.modals.open), 'Enter closes the intro card');
+      // every part of the rig is on screen without scrolling at 1280x720
+      const rig = await kp.evaluate(() => {
+        const wrap = document.getElementById('treeWrap').getBoundingClientRect();
+        const cards = [...document.querySelectorAll('[data-buy]')];
+        const out = cards.filter((c) => { const r = c.getBoundingClientRect(); return r.bottom > wrap.bottom + 1 || r.top < wrap.top - 1 || r.bottom > window.innerHeight; }).map((c) => c.dataset.buy);
+        return { n: cards.length, out };
+      });
+      check(rig.n > 20 && rig.out.length === 0, `the whole rig is in view at 1280x720 (${rig.n} parts, hidden: ${rig.out.join(', ') || 'none'})`);
+      const bombsIn = await kp.evaluate(() => { const r = document.querySelector('[data-buy="bombs"]')?.getBoundingClientRect(); return !!r && r.bottom <= window.innerHeight && r.top >= 0; });
+      check(bombsIn, 'the Charges (bomb) card is in view at base');
+      // buy a part by clicking, then Enter dives (focus never keeps the card)
+      await kp.evaluate(() => { window.__pw.game.meta.credits = 500; });
+      await kp.waitForTimeout(100);
+      const lv0 = await kp.evaluate(() => window.__pw.game.upgradeLevel('fuel-tank'));
+      await kp.click('[data-buy="fuel-tank"]');
+      await kp.waitForTimeout(150);
+      await kp.keyboard.press('Enter');
+      await kp.waitForTimeout(300);
+      const k1 = await kp.evaluate(() => ({ phase: window.__pw.game.phase, lv: window.__pw.game.upgradeLevel('fuel-tank') }));
+      check(k1.phase === 'dive' && k1.lv === lv0 + 1, `Enter starts a dive after a purchase (phase ${k1.phase}, level ${lv0} -> ${k1.lv})`);
+      // bedrock: a short note at the top of the stage
+      await kp.evaluate(() => window.__pw.ui.handle([{ type: 'blocked', x: 5, y: 9, tile: 'bedrock', reason: 'tier', need: 'diamond-bit' }]));
+      await kp.waitForTimeout(100);
+      const note = await kp.evaluate(() => { const n = document.getElementById('stageNote'); return n.classList.contains('on') ? n.textContent : ''; });
+      check(/BEDROCK/.test(note) && /bomb/.test(note), `blocked by bedrock shows a note (${note.trim()})`);
+      // fuel-out: Enter on the haul card continues, the card names the winch loss
+      await kp.evaluate(() => { const d = window.__pw.game.dive; d.cargo = { copper: 6, iron: 3 }; d.cargoCount = 9; d.fuel = 0.02; });
+      await kp.waitForTimeout(2200);
+      const fuelCard = await kp.evaluate(() => ({ kind: window.__pw.ui.modals.current?.kind, txt: document.getElementById('modalCard')?.textContent || '' }));
+      check(fuelCard.kind === 'haul' && /Emergency winch/.test(fuelCard.txt), `a dry tank shows the haul card with the winch line (${fuelCard.kind})`);
+      await shot(kp, '13-haul-fuel');
+      await kp.keyboard.press('Enter');
+      await kp.waitForTimeout(300);
+      check(await kp.evaluate(() => window.__pw.ui.modals.current?.kind !== 'haul'), 'Enter continues from the haul card');
+      for (let k = 0; k < 3 && (await closeModals(kp)); k++);
+      await kp.keyboard.press('Enter');
+      await kp.waitForTimeout(300);
+      check(await kp.evaluate(() => window.__pw.game.phase === 'dive'), 'and Enter again starts the next dive');
+      await kp.evaluate(() => window.__pw.surface());
+      await kp.waitForTimeout(1200);
+    }
+    const w = await wreckCard(kp);
+    await shot(kp, `14-wreck-${tag}`);
+    check(w.reason === 'wreck' && w.inView, `the wreck card's CONTINUE is fully in view at ${tag} (${JSON.stringify(w.box)})`);
+    check(w.cause, `the wreck card says what wrecked the pod at ${tag}`);
+    await kp.close();
+  }
+
+  // a late save (Core Tech on top): every part can still be scrolled into view, with a "more below" chip
+  const lr = await newPage();
+  await open(lr, 'save=late&seed=4242');
+  for (let k = 0; k < 3 && (await closeModals(lr)); k++);
+  const lateRig = await lr.evaluate(async () => {
+    const wrap = document.getElementById('treeWrap');
+    const chip = document.getElementById('treeBox').classList.contains('more');
+    const scrolls = wrap.scrollHeight > wrap.clientHeight + 6;
+    let unreachable = [];
+    for (const c of document.querySelectorAll('[data-buy]')) {
+      c.scrollIntoView({ block: 'nearest' });
+      const r = c.getBoundingClientRect(), w = wrap.getBoundingClientRect();
+      if (r.top < w.top - 1 || r.bottom > w.bottom + 1) unreachable.push(c.dataset.buy);
+    }
+    wrap.scrollTop = 0;
+    return { chip, scrolls, unreachable };
+  });
+  check(lateRig.unreachable.length === 0 && (!lateRig.scrolls || lateRig.chip), `in a late save every part is reachable and an overflow shows "more below" (scrolls ${lateRig.scrolls}, chip ${lateRig.chip})`);
+  await lr.close();
+
   // ---------------------------------------------------------------- saves: a reload mid-dive keeps the dive
   const sv = await newPage();
   await open(sv, 'seed=4242&speed=4');

@@ -153,10 +153,21 @@ function checkDrill() {
   // sideways too
   const g4 = lab({ fill: dirt });
   check(Number.isFinite(timeToEnter(g4, 'right')), 'the pod drills sideways');
-  // up only through open cells
-  const g5 = lab({ fill: dirt });
+  // up: drills into solid cells at WORLD.upDrill x the drill time (players press up under ore), moves through open ones
+  const g5 = lab({ fill: 'rock' });
   const d5 = g5.dive;
-  check(!Number.isFinite(timeToEnter(g5, 'up', 3)), 'the pod cannot drill up');
+  const tUp = timeToEnter(g5, 'up', 30);
+  const upX = WORLD.upDrill || 1.5;
+  const expUp = TILES.rock.hard * upX + BASE_STATS.moveTime * 0;
+  check(Number.isFinite(tUp) && near(tUp, expUp, 0.15) && tUp > tRock * 1.3, `the pod drills up into solid rock, ${upX}x slower (${tUp.toFixed(2)} s up vs ${tRock.toFixed(2)} s down, expected about ${expUp.toFixed(2)} s)`);
+  const g5b = lab({ fill: dirt });
+  const d5b = g5b.dive;
+  const oreUp = D.ORES[0];
+  setCell(d5b, d5b.pod.x, d5b.pod.y - 1, oreUp);
+  setCell(d5b, d5b.pod.x, d5b.pod.y + 1, 'empty'); // even over a hole the pod clings while drilling up
+  const yb = d5b.pod.y;
+  g5b.setInput('up'); stepFor(g5b, 3, () => g5b.dive.cargoCount > 0); g5b.setInput(null);
+  check(g5b.dive.cargoCount === 1 && g5b.dive.pod.y <= yb, `drilling up into ore over a hole collects it (cargo ${g5b.dive.cargoCount}, row ${g5b.dive.pod.y} from ${yb})`);
   setCell(d5, d5.pod.x, d5.pod.y - 1, 'empty');
   check(Number.isFinite(timeToEnter(g5, 'up', 3)), 'the pod moves up into an open cell');
   // gravity
@@ -182,16 +193,18 @@ function checkFuel() {
   const g2 = lab({ fill: 'rock' });
   const fa = g2.dive.fuel; g2.setInput('down'); stepFor(g2, 0.9); const used = fa - g2.dive.fuel;
   check(used > 0.9 * g2.stats().fuelDrain + 0.5 * 0.9 * g2.stats().drillFuel, `drilling burns extra fuel (${used.toFixed(2)} in 0.9 s)`);
-  // fuel out ends the dive and keeps the cargo
+  // fuel out ends the dive: the emergency winch drops fuelLoss (30%) of the cargo, rounded up, the cheapest first
   const g3 = lab();
-  const ore = D.ORES[0];
-  g3.dive.cargo = { [ore]: 3 }; g3.dive.cargoCount = 3;
+  const ore = D.ORES[0]; const rich = D.ORES[3];
+  g3.dive.cargo = { [ore]: 7, [rich]: 3 }; g3.dive.cargoCount = 10;
   g3.dive.fuel = 0.05;
   const ev = collectEvents(g3, 1);
-  check(g3.phase === 'base' && g3.lastHaul && g3.lastHaul.reason === 'fuel', `fuel out ends the dive with reason fuel (${g3.lastHaul && g3.lastHaul.reason})`);
-  check(g3.lastHaul && g3.lastHaul.ore[ore] && g3.lastHaul.ore[ore].count === 3, 'fuel out keeps the whole haul');
+  const h3 = g3.lastHaul;
+  check(g3.phase === 'base' && h3 && h3.reason === 'fuel', `fuel out ends the dive with reason fuel (${h3 && h3.reason})`);
+  check(BASE_STATS.fuelLoss === 0.3 && h3 && h3.lost && h3.lost[ore] === 3 && !h3.lost[rich] && h3.ore[ore].count === 4 && h3.ore[rich].count === 3 && h3.lostReason === 'fuel',
+    `fuel out loses 30% of the cargo, the cheapest first (lost ${JSON.stringify(h3 && h3.lost)}, kept ${h3 && h3.ore[ore] && h3.ore[ore].count} ${ore} + ${h3 && h3.ore[rich] && h3.ore[rich].count} ${rich})`);
   check(ev.some((e) => e.type === 'dive-end'), 'a dive-end event fires');
-  const value = TILES[ore].value * 3 * g3.stats().oreMult;
+  const value = (TILES[ore].value * 4 + TILES[rich].value * 3) * g3.stats().oreMult;
   check(g3.lastHaul && g3.meta.credits >= value && g3.lastHaul.total >= value, `the haul is sold (${g3.meta.credits} credits)`);
   // fuel cell refuels
   const g4 = lab();
@@ -204,6 +217,25 @@ function checkFuel() {
   g5.dive.cargo = { [ore]: 2 }; g5.dive.cargoCount = 2;
   g5.surface();
   check(g5.phase === 'base' && g5.lastHaul.reason === 'surface' && g5.lastHaul.ore[ore].count === 2, 'surfacing ends the dive and keeps the haul');
+  check(g5.lastHaul.lostCount === 0 && Object.keys(g5.lastHaul.lost).length === 0, 'surfacing loses nothing');
+  // a single piece still costs one (rounded up); the Reserve Winch cuts the loss
+  const one = lab(); one.dive.cargo = { [ore]: 1 }; one.dive.cargoCount = 1; one.dive.fuel = 0.01; stepFor(one, 0.5);
+  check(one.lastHaul.lost[ore] === 1, 'a dry tank with one piece loses it (rounded up)');
+  const wu = upgradeFor('fuelLoss');
+  check(!!wu && (wu.branch === 'fuel' || wu.branch === 'cargo'), `an upgrade in the Fuel or Cargo branch cuts the dry-tank loss (${wu && wu.id})`);
+  if (wu) {
+    const gw = lab({ buys: [wu.id] });
+    gw.dive.cargo = { [ore]: 10 }; gw.dive.cargoCount = 10; gw.dive.fuel = 0.01; stepFor(gw, 0.5);
+    const lw = gw.lastHaul.lost[ore] || 0;
+    check(lw === Math.ceil(10 * gw.stats().fuelLoss - 1e-9) && lw < 3, `${wu.name} cuts the dry-tank loss (${lw} of 10 lost)`);
+  }
+  // the reserve tank refills before the winch
+  const rt = upgradeFor('reserveFuel');
+  if (rt) {
+    const gr = lab({ buys: [rt.id] }); gr.dive.cargo = { [ore]: 5 }; gr.dive.cargoCount = 5; gr.dive.fuel = 0.01;
+    stepFor(gr, 0.5);
+    check(gr.phase === 'dive' && gr.dive.fuel > 1, 'the Reserve Tank refills once instead of ending the dive');
+  }
 }
 
 function checkHull() {
@@ -397,12 +429,13 @@ function checkShop() {
   check(top.upgradeLevel(u.id) === u.max && top.upgradeCost(u.id) === Infinity && !top.buy(u.id), 'levels stop at max');
   // stats add / mul
   const add = UPGRADES.find((x) => x.mode === 'add' && !(x.requires || []).length);
-  const mul = UPGRADES.find((x) => x.mode === 'mul' && !(x.requires || []).length);
+  const mul = UPGRADES.find((x) => (x.mode === 'mul' || x.mode === 'pow') && !(x.requires || []).length);
+  const mulOf = (u, n) => (u.mode === 'pow' ? Math.pow(1 + u.per, n) : 1 + n * u.per);
   const s = new Game({ seed: 1 }); s.meta.credits = 1e9;
   s.buy(add.id); s.buy(add.id); s.buy(mul.id); s.buy(mul.id); s.buy(mul.id);
   const st = s.stats();
   check(near(st[add.stat], BASE_STATS[add.stat] + 2 * add.per, 1e-6) || add.stat === mul.stat, `add upgrades add per level (${add.stat} ${st[add.stat]})`);
-  check(near(st[mul.stat], BASE_STATS[mul.stat] * (1 + 3 * mul.per), 1e-6) || add.stat === mul.stat, `mul upgrades multiply (${mul.stat} ${st[mul.stat]})`);
+  check(near(st[mul.stat], BASE_STATS[mul.stat] * mulOf(mul, 3), 1e-6) || add.stat === mul.stat, `${mul.mode} upgrades multiply (${mul.stat} ${st[mul.stat]})`);
   // perks
   const pk = PERKS[0];
   if (pk) {
@@ -590,6 +623,170 @@ function checkWorldGen() {
   }
 }
 
+
+// Bedrock and every undrillable tile: no fake drilling, no drilling fuel, no progress, and one 'blocked'
+// per contact that says why and what unlocks it.
+function checkBlocked() {
+  const g = lab();
+  const d = g.dive; const x = d.pod.x; const y = d.pod.y;
+  setCell(d, x, y + 1, 'bedrock');
+  const f0 = d.fuel;
+  const ev = collectEvents(g, 3, 'down');
+  const used = f0 - g.dive.fuel;
+  const bl = ev.filter((e) => e.type === 'blocked');
+  check(near(used, 3 * g.stats().fuelDrain, 0.08), `pushing on bedrock burns no drilling fuel (${used.toFixed(2)} in 3 s, idle burn ${(3 * g.stats().fuelDrain).toFixed(2)})`);
+  check(!ev.some((e) => e.type === 'drill' || e.type === 'drill-start') && g.dive.hp[(y + 1) * d.cols + x] === 1 && !g.dive.pod.drilling, 'bedrock shows no drilling progress (no drill events, cell untouched)');
+  check(bl.length === 1, `blocked fires once per contact (${bl.length} in 3 s of pushing)`);
+  const b = bl[0] || {};
+  check(b.reason === 'tier' && b.need === 'Diamond Bit' && b.tile === 'bedrock' && b.bomb === true && b.x === x && b.y === y + 1,
+    `blocked says why and what unlocks it (${JSON.stringify(b)})`);
+  check(g.dive.pod.blocked && g.dive.pod.blocked.reason === 'tier', 'pod.blocked holds the reason while the pod keeps pushing');
+  g.setInput(null); g.step(STEP);
+  check(g.dive.pod.blocked === null, 'pod.blocked clears when the input lets go');
+  const again = collectEvents(g, 0.5, 'down').filter((e) => e.type === 'blocked');
+  check(again.length === 1, 'a new push is a new contact (blocked fires again)');
+  const deep = lab(); setCell(deep.dive, deep.dive.pod.x, deep.dive.pod.y + 1, 'bedrock-3');
+  const bd = collectEvents(deep, 0.5, 'down').find((e) => e.type === 'blocked');
+  check(bd && bd.need === 'Plasma Bit' && bd.bomb === false, `deeper bedrock names its own bit (${bd && bd.need}, bomb ${bd && bd.bomb})`);
+  const gl = lab(); setCell(gl.dive, gl.dive.pod.x + 1, gl.dive.pod.y, 'lava');
+  const bll = collectEvents(gl, 0.5, 'right').find((e) => e.type === 'blocked');
+  check(bll && bll.reason === 'lava', `lava blocks with reason lava (${bll && bll.reason})`);
+  const gf = lab(); const df = gf.dive;
+  Object.assign(df.pod, { y: df.rows - 2, fy: df.rows - 2 }); df.grid[(df.rows - 2) * df.cols + df.pod.x] = 0;
+  const blf = collectEvents(gf, 0.5, 'down').find((e) => e.type === 'blocked');
+  check(blf && blf.reason === 'floor', `the world floor blocks with reason floor (${blf && blf.reason})`);
+  const tips = D.TEXT.tips.join(' ');
+  check(!/Hard rock is always drillable/.test(tips) && /bedrock/i.test(tips) && /Diamond Bit/.test(tips), 'the tips say bedrock needs a Diamond Bit and no longer claim all hard blocks drill');
+}
+
+// The planet is persistent: a fixed terrain seed per planet, the dug map carved in at every dive start.
+function checkPersistentWorld() {
+  const ones = (bits) => { let n = 0; for (const b of bits) for (let v = b; v; v >>= 1) n += v & 1; return n; };
+  const S = WORLD.surfaceRows;
+  const g = new Game({ seed: 31 });
+  check(g.meta.worldSeed.every((v) => v === 0), 'a new game has no world seeds until it dives');
+  g.startDive();
+  const ws = g.meta.worldSeed[0];
+  check(ws > 0, `the first dive makes the planet's world seed (${ws})`);
+  g.setInput('down'); stepFor(g, 9); g.setInput('right'); stepFor(g, 3); g.setInput('down'); stepFor(g, 3);
+  const depth1 = g.dive ? g.dive.pod.y : 0;
+  g.surface();
+  const terrain = (d, i) => { const k = TILES[TILE_IDS[d.grid[i]]].kind; return k === 'rock' || k === 'bedrock' || k === 'lava' ? d.grid[i] : -1; };
+  const first = g.lastDive;
+  let dugOpen = true, noOre = true, terrainSame = true, oreMoved = 0;
+  for (let n = 0; n < 4; n++) {
+    g.startDive();
+    const d = g.dive; const bits = g.dugMap(0);
+    if (n === 0) {
+      check(g.meta.worldSeed[0] === ws, 'the world seed stays the same across dives');
+      let fell = 0; stepFor(g, 4, () => { fell = g.dive.pod.y; return false; });
+      check(fell >= Math.min(depth1, S + 8) - 1, `the next dive drops down the old shaft (row ${fell}, last dive reached row ${depth1})`);
+    }
+    for (let gr = 0; gr < PLANETS[0].depth; gr++) for (let x = 0; x < d.cols; x++) {
+      const bit = gr * d.cols + x; const i = (S + gr) * d.cols + x;
+      const dug = (bits[bit >> 3] >> (bit & 7)) & 1;
+      if (dug && d.grid[i] !== 0) dugOpen = false;
+      if (dug && TILES[TILE_IDS[d.grid[i]]].kind === 'ore') noOre = false;
+      if (!dug && !first.dugNow[bit] && terrain(first, i) !== -1 && terrain(first, i) !== d.grid[i] && !['ore', 'fossil', 'artifact'].includes(TILES[TILE_IDS[d.grid[i]]].kind)) { terrainSame = false; if (!globalThis.__tw) { globalThis.__tw = 1; console.log(`     terrain moved at ${x},${S + gr}: ${TILE_IDS[first.grid[i]]} -> ${TILE_IDS[d.grid[i]]}`); } }
+      if (!dug && (TILES[TILE_IDS[d.grid[i]]].kind === 'ore') !== (TILES[TILE_IDS[first.grid[i]]].kind === 'ore')) oreMoved++;
+    }
+    g.setInput(n % 2 ? 'left' : 'down'); stepFor(g, 5); g.setInput('down'); stepFor(g, 4);
+    if (g.phase === 'dive') g.surface();
+  }
+  check(dugOpen, 'every dug cell is open at the start of later dives (the world matches the dug map)');
+  check(noOre, 'ore never regrows in dug cells');
+  check(terrainSame, 'hard rock, bedrock and lava stay where they were (fixed terrain per planet)');
+  check(oreMoved > 0, `ore, pickups and hazards regrow in undug ground each dive (${oreMoved} ore cells changed)`);
+  // a bomb crater and a cleared gas pocket are part of the map too
+  const save = JSON.parse(JSON.stringify(g.toJSON()));
+  const h = Game.fromJSON(save);
+  check(h.meta.worldSeed[0] === ws && ones(h.dugMap(0)) === ones(g.dugMap(0)), 'world seed and dug map survive a save');
+  h.startDive();
+  const same = (a, b) => a.grid.every((v, i) => v === b.grid[i]);
+  const g2 = Game.fromJSON(save); g2.startDive();
+  check(same(h.dive, g2.dive), 'the same save dives into the same world');
+  const old = Game.fromJSON({ meta: { credits: 5, dug: [g.meta.dug[0]] } });
+  old.startDive();
+  check(old.meta.worldSeed[0] > 0 && JSON.stringify(old.toJSON()).length < 20000, 'an old save without a world seed gets one on its next dive');
+  // the base map draws meta.dug: it must equal the open cells the pod made (ice that refroze is taken back out)
+  const gi = lab();
+  const di = gi.dive; setCell(di, di.pod.x, di.pod.y + 1, 'ice');
+  gi.setInput('down'); stepFor(gi, 1.5, () => gi.dive.pod.y > di.pod.y); gi.setInput('right'); stepFor(gi, 2); gi.setInput(null);
+  stepFor(gi, (TILES.ice.refreeze || 6) + 3);
+  const ib = (di.pod.y >= 0) && gi.dive.grid.some((v) => v === T('ice'));
+  const bitsI = gi.dugMap(gi.meta.planet); let consistent = true;
+  for (let i = 0; i < gi.dive.grid.length; i++) {
+    const yy = (i / gi.dive.cols) | 0; if (yy < S) continue;
+    const bit = (yy - S) * gi.dive.cols + (i % gi.dive.cols);
+    if ((bitsI[bit >> 3] >> (bit & 7)) & 1 && gi.dive.grid[i] !== 0) consistent = false;
+  }
+  check(ib && consistent, 'refrozen ice leaves the dug map, so the map never shows a tunnel that is not there');
+}
+
+// Shop tooltips read upgradePreview(id): its numbers must be exactly what stats() gives after buying.
+function checkPreview() {
+  const bad = [];
+  for (const u of UPGRADES) {
+    const g = new Game({ seed: 3 }); g.meta.bestDepth[0] = 120;
+    for (const r of u.requires || []) buyWithParents(g, r);
+    for (let l = 0; l < Math.min(u.max ?? 1, 4); l++) {
+      const pv = g.upgradePreview(u.id);
+      const before = g.stats()[u.stat];
+      if (!pv || typeof pv.text !== 'string' || !pv.text) { bad.push(`${u.id}: no text`); break; }
+      if (!near(pv.now, before, 1e-9)) bad.push(`${u.id} L${l}: now ${pv.now} vs ${before}`);
+      if (!buyWithParents(g, u.id)) { bad.push(`${u.id}: could not buy`); break; }
+      const after = g.stats()[u.stat];
+      if (!near(pv.next, after, 1e-9)) bad.push(`${u.id} L${l}: next ${pv.next} vs stats ${after}`);
+      if (u.mode === 'pow' && !near(after / before, 1 + u.per, 1e-9)) bad.push(`${u.id} L${l}: x${(after / before).toFixed(3)} vs ${1 + u.per}`);
+      const pct = /(\d+)% (faster|less|more)/.exec(u.desc);
+      if (pct && u.mode === 'pow' && Math.abs(Math.abs(u.per) * 100 - +pct[1]) > 1e-9) bad.push(`${u.id}: desc says ${pct[1]}%, per is ${u.per}`);
+    }
+    const top = new Game({ seed: 3 }); top.meta.upgrades[u.id] = u.max;
+    const pm = top.upgradePreview(u.id);
+    if (pm.next !== null) bad.push(`${u.id}: maxed preview has a next`);
+  }
+  check(bad.length === 0, `upgradePreview matches stats() for every upgrade, and "X% per level" is X% every level${bad.length ? ` (${bad.slice(0, 6).join('; ')})` : ''}`);
+  const g = new Game({ seed: 3 });
+  const dp = [];
+  for (let l = 0; l < 5; l++) { const pv = g.upgradePreview('drill-power'); dp.push(Math.round(pv.rel * 1000) / 10); buyWithParents(g, 'drill-power'); }
+  check(dp.every((r) => r === 25), `Drill Bit is +25% drill speed on each of its first levels (${dp.join(', ')}%)`);
+  const fp = new Game({ seed: 3 }).upgradePreview('fuel-tank');
+  check(/fuel/.test(fp.text) && fp.lines.some((l) => /while drilling/.test(l)), `the fuel tank preview reads in fuel units and explains the drilling burn (${fp.text} | ${fp.lines.join(' ')})`);
+  check(PERKS.every((p) => { const gg = new Game({ seed: 3 }); const pv = gg.perkPreview(p.id); gg.meta.shards = 99; gg.buyPerk(p.id); return near(pv.next, gg.stats()[p.stat], 1e-9); }), 'perkPreview matches stats() for every perk');
+  // drones: droneRateIf(1) is exactly the rate after buying one more
+  const dg = new Game({ seed: 3 }); dg.meta.bestDepth[0] = 140;
+  const ifOne = dg.droneRateIf(1);
+  buyWithParents(dg, upgradeFor('drones').id);
+  check(ifOne > 0 && near(dg.droneRate(), ifOne, 1e-12) && dg.upgradePreview(upgradeFor('drones').id).text.includes('$'), `droneRateIf(1) predicts the rate after buying a drone ($${ifOne.toFixed(2)}/s)`);
+  dg.meta.bestDepth[0] = 240;
+  check(dg.droneRate() > ifOne * 1.5, `drone income scales with best depth ($${ifOne.toFixed(2)}/s at 140 m, $${dg.droneRate().toFixed(2)}/s at 240 m)`);
+}
+
+// Damage carries a cause, and a wreck says what did it.
+function checkHurtSource() {
+  const g = lab();
+  const d = g.dive; setCell(d, d.pod.x, d.pod.y + 1, 'gas');
+  const ev = collectEvents(g, 2, 'down');
+  const h = ev.find((e) => e.type === 'hurt');
+  check(h && h.source === 'gas' && h.dmg > 0, `gas damage says hurt source gas (${h && h.source})`);
+  const gc = lab(); const dc = gc.dive;
+  const type = Object.keys(CRITTERS)[0];
+  dc.critters = [{ id: 1, type, x: dc.pod.x + 1, y: dc.pod.y, fx: dc.pod.x + 1, fy: dc.pod.y, hp: 50, maxHp: 50, dir: 'left', acc: 0, hitCd: 0 }];
+  setCell(dc, dc.pod.x + 1, dc.pod.y, 'empty');
+  const hc = collectEvents(gc, 1.5).find((e) => e.type === 'hurt');
+  check(hc && hc.source === `critter:${type}`, `a critter bite says hurt source critter:<id> (${hc && hc.source})`);
+  const gw = lab(); const dw = gw.dive; dw.hull = 1; dw.cargo = { [D.ORES[0]]: 2 }; dw.cargoCount = 2;
+  setCell(dw, dw.pod.x, dw.pod.y + 1, 'gas');
+  collectEvents(gw, 2, 'down');
+  check(gw.lastHaul && gw.lastHaul.reason === 'wreck' && gw.lastHaul.wreckCause === 'gas', `a wreck names its cause (${gw.lastHaul && gw.lastHaul.wreckCause})`);
+  const gl = lab(); const dl = gl.dive; dl.hull = 2;
+  setCell(dl, dl.pod.x + 1, dl.pod.y, 'lava');
+  const evl = collectEvents(gl, 3);
+  check(gl.lastHaul && gl.lastHaul.wreckCause === 'lava' && evl.some((e) => e.type === 'heat' && e.source === 'lava'), `heat says its source and a lava wreck says lava (${gl.lastHaul && gl.lastHaul.wreckCause})`);
+  const gs = lab(); gs.surface();
+  check(gs.lastHaul.wreckCause === null, 'a dive that did not wreck has no wreck cause');
+}
+
 // ------------------------------------------------------------------ bot campaigns
 // Applies the bot's base actions; returns number of buys.
 function applyShop(g, bot) {
@@ -624,8 +821,16 @@ function playDive(g, bot) {
 function campaign(seed, maxDives = 400) {
   const g = new Game({ seed });
   const bot = new Bot({ seed });
-  const res = { seed, dives: [], cracks: [], won: false, reasons: {} };
+  const res = { seed, dives: [], cracks: [], won: false, reasons: {}, visits: PLANETS.map(() => 0), dronePay: null };
+  const droneUp = UPGRADES.find((u) => u.stat === 'drones');
   for (let i = 0; i < maxDives && !g.meta.won; i++) {
+    // the first time the player can afford the first drone: how long would it take to pay itself back?
+    if (droneUp && res.dronePay == null && g.upgradeLevel(droneUp.id) === 0 && g.meta.credits >= g.upgradeCost(droneUp.id)) {
+      const gain = g.droneRateIf(1) - g.droneRate();
+      res.dronePay = gain > 0 ? g.upgradeCost(droneUp.id) / gain : Infinity;
+      res.droneDepth = g.meta.bestDepth[g.meta.planet];
+      res.droneDive = i;
+    }
     applyShop(g, bot);
     if (g.meta.won) break;
     if (g.phase !== 'dive') applyShop(g, bot); // after a launch, shop again on the new planet
@@ -635,7 +840,9 @@ function campaign(seed, maxDives = 400) {
     const t = playDive(g, bot);
     const h = g.lastHaul || {};
     res.reasons[h.reason] = (res.reasons[h.reason] || 0) + 1;
-    res.dives.push({ planet, t, credits: g.meta.credits - c0, reason: h.reason, depth: h.depth || 0 });
+    res.dives.push({ planet, t, credits: g.meta.credits - c0, reason: h.reason, depth: h.depth || 0, lost: h.lostCount || 0 });
+    // a visit: a dive that spent real time on the core (2% of its HP or more) or cracked it
+    if (!g.meta.cracked[planet] || h.cracked) if (h.coreDamage >= 0.02 * (h.coreMax || 1) || h.cracked) res.visits[planet] += 1;
     if (h.cracked || (g.meta.cracked[planet] && !res.cracks[planet])) {
       res.cracks[planet] = { dive: res.dives.length, upgrades: Object.values(g.meta.upgrades).reduce((a, b) => a + b, 0) };
     }
@@ -702,6 +909,15 @@ async function checkBot(nSeeds) {
   const wrecks = allDives.filter((d) => d.reason === 'wreck').length / Math.max(1, allDives.length);
   console.log(`summary: crack planet 1 median ${median(crack1)} dives (min ${Math.min(...crack1)}, max ${Math.max(...crack1)}), win median ${median(wins)} dives (max ${Math.max(...wins)}), median dive ${med.toFixed(0)} s, wrecks ${(wrecks * 100).toFixed(0)}%\n`);
   check(crack1.every((n) => n >= 6 && n <= 25), `the bot cracks planet 1 in 6 to 25 dives (${crack1.join(', ')})`);
+  const visits = runs.map((r) => r.visits[0]);
+  const pays = runs.map((r) => r.dronePay);
+  console.log(`     core visits to crack: ${PLANETS.map((_, i) => median(runs.map((r) => r.visits[i]))).join(' / ')} (median per planet); first drone affordable at dive ${median(runs.map((r) => r.droneDive))}, best ${median(runs.map((r) => r.droneDepth))} m, payback ${Math.round(median(pays))} s (max ${Math.round(Math.max(...pays))} s)`);
+  console.log(`     dry tanks: ${(100 * allDives.filter((d) => d.reason === 'fuel').length / Math.max(1, allDives.length)).toFixed(0)}% of dives, ${allDives.reduce((a, d) => a + d.lost, 0)} pieces lost in all`);
+  check(median(crack1) >= 8 && median(crack1) <= 16 && crack1.every((n) => n >= 6 && n <= 20), `target: planet 1 cracked in 8 to 16 dives (median ${median(crack1)})`);
+  check(visits.every((n) => n >= 1 && n <= 4), `planet 1's core cracks within 4 visits once reached (${visits.join(', ')})`);
+  check(pays.every((v) => v != null && v < 240), `the first drone pays back in under 4 minutes of play when first affordable (${pays.map((v) => Math.round(v)).join(', ')} s)`);
+  check(median(wins) >= 50 && median(wins) <= 90 && runs.every((r) => r.won && r.dives.length <= 100), `target: the game is won in 50 to 90 dives (median ${median(wins)})`);
+  check(med >= 60 && med <= 150, `target: the median dive lasts 60 to 150 s (${med.toFixed(0)} s)`);
   check(runs.every((r) => r.won && r.dives.length < 160), `the bot wins in under 160 dives (${runs.map((r) => (r.won ? r.dives.length : 'no')).join(', ')})`);
   check(med >= 40 && med <= 200, `the median dive lasts 40 to 200 s (${med.toFixed(0)} s)`);
   check(wrecks < 0.2, `the bot rarely wrecks (${(wrecks * 100).toFixed(0)}%)`);
@@ -731,6 +947,10 @@ if (!isMainThread) {
   group('fuel', checkFuel);
   group('hull', checkHull);
   group('cargo and bedrock', checkCargoAndBedrock);
+  group('blocked', checkBlocked);
+  group('persistent world', checkPersistentWorld);
+  group('preview', checkPreview);
+  group('hurt source', checkHurtSource);
   group('core', checkCore);
   group('shop', checkShop);
   group('save', checkSave);

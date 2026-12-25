@@ -1,7 +1,8 @@
 // The page around the canvas: top bar, dive HUD, side panel, banners, toasts, tooltips.
 // The base side (tree, perks, planet card) lives in ui-shop.js, the modals in ui-modals.js.
-import { PLANETS, TILES, ARTIFACTS, FOSSILS, UPGRADES, PERKS, WORLD, TEXT } from './data.js';
-import { $, esc, ci, iconSvg, fmt, money, clock, clamp, inkCls, hydrateIcons, applyTheme } from './ui-util.js';
+import { PLANETS, TILES, ARTIFACTS, FOSSILS, UPGRADES, PERKS, WORLD, TEXT, CRITTERS } from './data.js';
+import { $, esc, ci, iconSvg, fmt, money, clock, clamp, inkCls, hydrateIcons, applyTheme, corePct, rateText } from './ui-util.js';
+import { Hints } from './ui-hints.js';
 import { Shop } from './ui-shop.js';
 import { Modals } from './ui-modals.js';
 
@@ -10,7 +11,7 @@ const SURF = WORLD.surfaceRows ?? 3;
 const DIR_ROT = { right: 0, down: 90, left: 180, up: 270 };
 
 export class UI {
-  constructor({ audio, speed = 1 } = {}) {
+  constructor({ audio, speed = 1, fresh = false } = {}) {
     this.game = null;
     this.audio = audio;
     this.speed = speed;
@@ -23,6 +24,9 @@ export class UI {
     this.diveFlags = {};
     this.coreBar = { shown: null, trail: null, kick: 0, hold: 0, last: 0 };
     this.holdDive = null; // () => bool: keep the dive HUD up after the dive ended (the core crack sequence)
+    this.hints = new Hints(this, { fresh });
+    this.lastHurt = null; // { source, t }: what hit the pod last (names the wreck when the rules do not)
+    this.noteT = {};
     hydrateIcons();
     $('brandIco').innerHTML = iconSvg('planet-core', 'a') + iconSvg('drill', 'b');
     this.initTooltips();
@@ -45,6 +49,8 @@ export class UI {
     document.body.dataset.phase = phase;
     $('sideBase').hidden = phase === 'dive';
     $('sideDive').hidden = phase !== 'dive';
+    this.hideTip?.();
+    if (phase !== 'dive') { this.hints.reset(); $('stageNote')?.classList.remove('on'); $('fuelWarn')?.classList.remove('on'); }
     if (phase === 'dive') {
       this.hudSig = {}; this.diveFlags = {}; $('haulLive').innerHTML = '';
       if (window.innerWidth <= 1100) window.scrollTo({ top: 0 });
@@ -103,7 +109,7 @@ export class UI {
     flash.style.opacity = (cb.kick * 0.35).toFixed(3);
     flash.style.transform = `scaleX(${cb.shown.toFixed(4)})`;
     el.style.setProperty('--kick', (1 + cb.kick * 0.18).toFixed(3));
-    const txt = `${Math.max(0, Math.ceil(target * 100 - 1e-6))}%`;
+    const txt = `${corePct(m.coreHp[pi] ?? max, max)}%`;
     if (cb.txt !== txt) { cb.txt = txt; pct.textContent = txt; }
   }
 
@@ -126,7 +132,7 @@ export class UI {
     const best = `${m.bestDepth[m.planet] || 0} m`;
     if ($('bestDepth').textContent !== best) $('bestDepth').textContent = best;
     const rate = this.game.droneRate ? this.game.droneRate() : 0;
-    const rt = rate >= 10 ? `${fmt(rate)}/s` : `${rate.toFixed(1)}/s`;
+    const rt = rateText(rate);
     if ($('droneRate').textContent !== rt) $('droneRate').textContent = rt;
     $('chipDrones').hidden = rate <= 0;
     const codex = m.artifacts.length + m.fossils.length;
@@ -157,6 +163,8 @@ export class UI {
       $('meterFuel').querySelector('.bar i').style.width = `${fuelPct * 100}%`;
       $('meterFuel').querySelector('b').textContent = Math.ceil(d.fuel);
       $('meterFuel').classList.toggle('low', fuelPct <= 0.2);
+      $('fuelWarn').classList.toggle('on', fuelPct <= 0.2 && d.fuel > 0);
+      if (fuelPct <= 0.55) this.hints.show('surface');
     });
     const hullPct = clamp(d.hull / d.hullMax, 0, 1);
     set('hull', Math.round(hullPct * 400), () => {
@@ -190,7 +198,7 @@ export class UI {
     const cracked = !!m.cracked[m.planet] || hp <= 0;
     $('diveGoal').classList.toggle('cracked', cracked);
     if (cracked) $('diveGoal').querySelector('.bar i').style.width = '100%';
-    $('goalHp').textContent = cracked ? 'CRACKED' : `${Math.ceil(pct * 100)}%`;
+    $('goalHp').textContent = cracked ? 'CRACKED' : `${corePct(hp, max)}%`;
     $('goalName').textContent = `${p.name.toUpperCase()} CORE`;
     $('goalDepth').textContent = `${p.depth * MPR} m down`;
   }
@@ -249,14 +257,18 @@ export class UI {
     if (!events || !events.length || !this.game) return;
     for (const e of events) {
       switch (e.type) {
-        case 'dive-start': this.setPhase('dive'); this._cargoPrev = 0; break;
+        case 'dive-start': this.setPhase('dive'); this._cargoPrev = 0; this.lastHurt = null; this._dugN = 0; this._upT = 0; this.hints.show('drill', { delay: 500 }); break;
+        case 'dug': if (++this._dugN === 5) { this.hints.hide('drill'); this.hints.show('sideways'); } break;
+        case 'move': if (e.dir === 'up') this._upT = performance.now(); break;
+        case 'fall': if (this._upT && performance.now() - this._upT < 1500) { this._upT = 0; this.hints.show('sink'); } break;
+        case 'blocked': this.onBlocked(e); break;
         case 'ore': this._flashOre = e.ore; break;
         case 'cargo-full': if (!this.diveFlags.full) { this.diveFlags.full = true; this.banner('CARGO FULL', 'Head deeper for better ore, or surface', 'bad'); } break;
         case 'depth-record': if (!this.diveFlags.rec) { this.diveFlags.rec = true; this.banner(`NEW RECORD`, `${e.depth} m on ${PLANETS[this.game.meta.planet].name}`); } break;
-        case 'low-fuel': this.banner('LOW FUEL', 'Surface soon or find a fuel cell', 'bad'); break;
+        case 'low-fuel': this.hit('fuelWarn', 'pulse'); break; // the tag at the fuel bar, never over the ground
         case 'low-hull': this.toast('broken-shield', 'Hull critical. Surface to keep the haul.', 'bad'); break;
-        case 'hurt': case 'gas': this.hit('meterHull'); break;
-        case 'heat': if (!this._heatT || performance.now() - this._heatT > 600) { this._heatT = performance.now(); this.hit('meterHull'); } break;
+        case 'hurt': case 'gas': this.hit('meterHull'); this.lastHurt = { source: e.source || (e.type === 'gas' ? 'gas' : null), t: performance.now() }; break;
+        case 'heat': this.lastHurt = { source: 'heat', t: performance.now() }; if (!this._heatT || performance.now() - this._heatT > 600) { this._heatT = performance.now(); this.hit('meterHull'); } break;
         case 'bomb': this.hit('bombBtn', 'used'); break;
         case 'core-hit': this.coreBar.kick = 1; this.coreBar.hold = 0.35; break;
         case 'core-crack': { const name = PLANETS[e.planet]?.name?.toUpperCase() || ''; setTimeout(() => this.banner('CORE CRACKED', name, 'high'), this.speed > 1 ? 0 : 380); break; } // stamps in after the hit-stop
@@ -284,6 +296,36 @@ export class UI {
         default: break;
       }
     }
+  }
+
+  // Pushing into something the drill cannot cut. Bedrock (reason 'tier') says so in a small note at the
+  // top of the stage (rate limited) and flashes the BOMB button when there are bombs to throw.
+  onBlocked(e) {
+    const d = this.game.dive;
+    const kind = TILES[e.tile]?.kind;
+    const reason = e.reason || (kind === 'bedrock' ? 'tier' : kind === 'lava' ? 'lava' : null);
+    if (reason !== 'tier') return;
+    const need = needText(e.need ?? TILES[e.tile]?.tier);
+    const bombs = d?.bombs > 0;
+    this.note('bedrock', `${ci('stone-block')}<span><b>BEDROCK</b> needs ${esc(need)} or a bomb${bombs ? ' <kbd>SPACE</kbd>' : ''}</span>`);
+    if (bombs) this.hit('bombBtn', 'teach');
+    else this.hints.show('bedrock');
+  }
+  // A short note at the top edge of the stage. The same key shows at most once per 4 s.
+  note(key, html, ms = 2600) {
+    const now = performance.now();
+    if (this.noteT[key] && now - this.noteT[key] < 4000) return;
+    this.noteT[key] = now;
+    const el = $('stageNote');
+    if (!el) return;
+    el.innerHTML = html;
+    el.classList.remove('on'); void el.offsetWidth; el.classList.add('on');
+    clearTimeout(this._noteTimer);
+    this._noteTimer = setTimeout(() => el.classList.remove('on'), ms / Math.max(1, this.speed));
+  }
+  // What wrecked the pod, in a few words (lastHaul.wreckCause from the rules, else the last hit seen).
+  wreckCause(h) {
+    return causeText(h?.wreckCause ?? this.lastHurt?.source);
   }
 
   hit(id, cls = 'hit') {
@@ -342,6 +384,32 @@ export class UI {
     this.hideTip = () => { tip.classList.remove('on'); cur = null; };
     this.retip = () => { if (cur && cur.isConnected && cur.dataset.tip?.startsWith('@')) tip.innerHTML = this.shop.tip(cur.dataset.tip.slice(1)); };
   }
+}
+
+function needText(need) {
+  if (need == null) return 'a better drill';
+  if (typeof need === 'number') {
+    const u = UPGRADES.find((x) => x.stat === 'drillTier' && x.id && tierOf(x) === need);
+    return u ? `the ${u.name}` : `drill tier ${need}`;
+  }
+  const u = UPGRADES.find((x) => x.id === need);
+  return u ? `the ${u.name}` : String(need);
+}
+// Tier a drill-tier upgrade unlocks: Diamond 2, Plasma 3, Core Bit 4 (order in the tree).
+function tierOf(u) {
+  const tiers = UPGRADES.filter((x) => x.stat === 'drillTier').sort((a, b) => a.pos[1] - b.pos[1]);
+  return tiers.indexOf(u) + 2;
+}
+const CAUSES = { gas: 'a gas pocket', heat: 'lava heat', lava: 'lava heat', acid: 'acid', spores: 'spores', spore: 'spores', critter: 'a critter', fall: 'a fall', bomb: 'your own bomb' };
+export function causeText(src) {
+  if (!src) return null;
+  if (typeof src === 'object') src = src.source || src.type || src.id;
+  if (CAUSES[src]) return CAUSES[src];
+  const c = CRITTERS?.[src];
+  if (c?.name) return `a ${c.name.toLowerCase()}`;
+  const t = TILES[src];
+  if (t?.name) return t.name.toLowerCase();
+  return String(src).replace(/-/g, ' ');
 }
 
 export { esc, ci };
