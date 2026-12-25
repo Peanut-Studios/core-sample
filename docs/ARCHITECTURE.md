@@ -160,7 +160,8 @@ Dive = {
          drilling: null | { x, y, t, total },   // the cell being drilled and progress (null while blocked:
                                                 // never draw drilling on a blocked cell)
          blocked: null | { x, y, tile, reason, need, bomb },  // set while the input pushes into an undrillable cell
-         falling: bool },
+         falling: bool,
+         hover: bool },          // true after a move up: the pod stays put until Down or a sideways step
   seed (the planet's world seed), diveSeed (this dive's regrowth seed),
   lastHurt: null | source,       // source of the last hull damage
   fuel, fuelMax, hull, hullMax,
@@ -168,6 +169,7 @@ Dive = {
   bombs, time, depth (metres now), maxDepth,
   critters: [ { id, type, x, y, fx, fy, hp, dir } ],
   coreHit: number,               // core damage done this dive
+  coreBeat: null | { phase: 'calm'|'warn'|'open', t, k },  // the core's heartbeat (data CORE_BEAT), null until the pod comes near
   found: { artifacts: [], fossils: [], crates: credits, fuelCells: n },
   over: false, reason: null | 'fuel' | 'wreck' | 'surface' | 'core',
   dugNow: Uint8Array(cols * (rows - surfaceRows)),   // 1 = ground cell dug or passed this dive (same index as meta.dug)
@@ -189,7 +191,7 @@ crate {x,y,credits}        fossil {x,y,id,credits}   artifact {x,y,id}          
 heat {dmg,source}          hurt {dmg,source}         critter-hit {id,x,y,dmg}     critter-kill {id,x,y,bounty}
 critter-move {id,x,y}      bomb {x,y}                fall {x,y}                   land {x,y}
 blocked {x,y,tile,reason,need,bomb}                  low-fuel {}               low-hull {}       depth-record {depth}
-core-hit {dmg,hp,max}      core-crack {planet}       dive-end {reason, haul}      buy {id,level}
+core-hit {dmg,hp,max}      core-crack {planet}       core-wake {}   core-warn {time}   core-pulse {hit}   core-open {time,mult}       dive-end {reason, haul}      buy {id,level}
 perk {id,level}            launch {planet}           win {}                       drone-income {credits}  (at most once per second)
 ```
 - `blocked`: once per contact (again after the input lets go or turns). reason `'tier'` (bedrock above the drill
