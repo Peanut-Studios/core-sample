@@ -27,7 +27,7 @@ const store = {
 const state = { phase: 'title', game: null, saveEnabled: params.get('save') !== 'late' };
 const saves = new SaveStore({ key: SAVE_KEY });
 const audio = new Audio();
-const ui = new UI({ audio, speed: SPEED });
+const ui = new UI({ audio, speed: SPEED, fresh: FRESH });
 const scene = new Scene($('scene'), $('floaters'));
 
 // ---------------------------------------------------------------- audio settings
@@ -200,7 +200,7 @@ ui.onDiveEnd = (e) => {
   releaseAll();
   save();
   const h = e.haul || state.game.lastHaul;
-  const reasonBanner = { wreck: ['HULL BREACHED', 'Half the cargo is lost', 'bad'], fuel: ['TANK DRY', 'The winch hauls you up', ''], surface: ['SURFACING', '', ''] }[h?.reason];
+  const reasonBanner = { wreck: ['HULL BREACHED', 'Half the cargo is lost', 'bad'], fuel: ['TANK DRY', 'Emergency winch: part of the cargo is lost', 'bad'], surface: ['SURFACING', '', ''] }[h?.reason];
   if (reasonBanner && h.reason !== 'surface') ui.banner(...reasonBanner);
   state.pendingHaul = !!h; // no new dive until the haul modal is up
   // A cracked core plays its sequence on the canvas first (scene.crackMs), then hands off to the modal.
@@ -273,28 +273,47 @@ canvas.addEventListener('pointermove', (ev) => { if (canvasPtr === ev.pointerId)
 for (const t of ['pointerup', 'pointercancel']) canvas.addEventListener(t, () => { canvasPtr = null; release('canvas'); });
 
 const KEYDIR = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', ArrowDown: 'down', KeyS: 'down', ArrowUp: 'up', KeyW: 'up' };
+// Keys: Enter or Space dives from the pad whatever has focus (a clicked card never eats it), Enter or
+// Space presses the main button of the haul, intro and offline cards, so no mouse trip between dives.
+const QUICK_MODALS = new Set(['haul', 'intro', 'offline', 'launch', 'win', 'title']);
+function typing(t) { return t?.tagName === 'INPUT' || t?.tagName === 'TEXTAREA' || t?.isContentEditable; }
 document.addEventListener('keydown', (ev) => {
   audio.unlock();
-  if (ev.target?.tagName === 'INPUT' || ev.target?.tagName === 'TEXTAREA') return;
+  if (typing(ev.target)) return;
   if (ev.code === 'KeyM') { toggleMute(); return; }
+  const go = ev.code === 'Enter' || ev.code === 'NumpadEnter' || ev.code === 'Space';
   if (ui.modals.open) {
-    if (ev.code === 'Escape') { ev.preventDefault(); ui.modals.escape(); }
+    if (ev.code === 'Escape') { ev.preventDefault(); ui.modals.escape(); return; }
+    if (go && QUICK_MODALS.has(ui.modals.current.kind)) {
+      ev.preventDefault();
+      if (ev.repeat) return;
+      const btn = $('modalCard').querySelector('[data-act="continue"]') || $('modalCard').querySelector('.btn.big');
+      btn?.click();
+      document.activeElement?.blur?.();
+    }
     return;
   }
   const g = state.game;
   if (!g || state.phase !== 'play') return;
   if (g.phase === 'dive') {
     if (KEYDIR[ev.code]) { ev.preventDefault(); if (!ev.repeat) press(`key-${ev.code}`, KEYDIR[ev.code]); return; }
-    if (ev.code === 'Space') { ev.preventDefault(); if (!ev.repeat) bomb(); return; }
+    if (ev.code === 'Space') { ev.preventDefault(); if (!ev.repeat) { if (!bomb()) audio.ui('deny'); } return; }
     if (ev.code === 'KeyE') { ev.preventDefault(); surface(); return; }
-  } else if (ev.code === 'Enter' && !ev.repeat && document.activeElement === document.body) { ev.preventDefault(); dive(); }
+    if (go) ev.preventDefault();
+  } else if (go) {
+    ev.preventDefault(); // never let a focused card re-buy itself
+    if (ev.repeat) return;
+    if (g.canLaunch?.() && !$('launchBtn').hidden && ev.shiftKey) launch(); else if (dive()) pressFlash('diveBtn');
+  } else if (KEYDIR[ev.code] || /^(Digit|Numpad)\d$/.test(ev.code)) ev.preventDefault();
 });
+function pressFlash(id) { const b = $(id); if (!b) return; b.classList.add('pressed'); setTimeout(() => b.classList.remove('pressed'), 120); }
 document.addEventListener('keyup', (ev) => { if (KEYDIR[ev.code]) release(`key-${ev.code}`); });
 
 // ---------------------------------------------------------------- clicks
 document.addEventListener('pointerdown', () => audio.unlock(), { capture: true });
 document.addEventListener('click', (ev) => {
   const t = ev.target.closest('[data-act],[data-buy],[data-perk]');
+  if (t && t.tagName === 'BUTTON' && ev.detail > 0) t.blur();
   if (!t) {
     if (ev.target === $('modal') && ui.modals.current?.closable && !['haul', 'crack'].includes(ui.modals.current.kind)) ui.modals.escape();
     return;
@@ -348,7 +367,8 @@ const stageWrap = $('stageWrap');
 function fit() {
   const col = document.querySelector('.col-left');
   const wide = window.innerWidth > 1100;
-  const cw = col.clientWidth - 20;
+  // stacked (narrow) layout: .col-left is display: contents, so measure the stage panel instead
+  const cw = (wide ? col.clientWidth : document.querySelector('.stage-panel').clientWidth + 4) - 20;
   let w = cw;
   if (wide) {
     const avail = col.clientHeight - 150 - 14 - 20;
@@ -425,7 +445,7 @@ document.body.dataset.phase = 'title';
 syncMute();
 fit();
 requestAnimationFrame(() => { fit(); });
-new ResizeObserver(() => fit()).observe(document.querySelector('.col-left'));
+{ const ro = new ResizeObserver(() => fit()); ro.observe(document.querySelector('.col-left')); ro.observe(document.querySelector('.stage-panel')); }
 showTitle();
 requestAnimationFrame(frame);
 

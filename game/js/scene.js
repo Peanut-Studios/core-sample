@@ -29,6 +29,8 @@ const C = WORLD.cell || 20;
 const SURF = WORLD.surfaceRows ?? 3;
 const MPR = WORLD.metresPerRow || 2;
 const CH = 8; // rows per cached chunk
+const EDGE_PAN = 30; // logical px the view slides right when the pod hugs the left wall (HUD gauge)
+const DOT = 3.6; // halftone cell of the dirt screens (coarse and light: the ground is calm background)
 const MIS = [0.75, 0.55]; // misregistration of ink b, logical px
 const HIDDEN = new Set(['ore', 'gas', 'lava', 'fuel', 'crate', 'fossil', 'artifact']);
 const TAU = Math.PI * 2;
@@ -57,7 +59,12 @@ export class Scene {
     this.hurt = 0;
     this.white = 0;
     this.camY = 0;
+    this.camX = 0;          // logical px the world is pushed right, to keep the pod clear of the HUD gauge on the left
     this.camInit = false;
+    this.blockAt = null;    // { x, y, reason, t }: the cell the pod is pushing into and cannot drill
+    this.blockMsgT = -9;    // last time a 'blocked' floater went up (rate limit)
+    this.blockMsg = '';
+    this.lastHurt = null;   // { label, dmg, f, t }: merges quick repeated hits into one floater
     this.chunks = new Map();
     this.diveRef = null;
     this.trail = [];
@@ -175,13 +182,13 @@ export class Scene {
           this.shake = Math.max(this.shake, 6);
           break;
         case 'heat':
-          if (this.heatCool <= 0) { this.heatCool = 0.6; this.podFloat(`-${Math.max(1, Math.round(e.dmg))} HEAT`, 'hurt', P.a); }
+          this.hurtFloat('LAVA', e.dmg || 0, 1.2);
           this.hurt = Math.max(this.hurt, 0.25);
           break;
         case 'hurt':
           this.hurt = Math.max(this.hurt, 0.7);
           this.shake = Math.max(this.shake, 4);
-          if (e.source !== 'heat') this.podFloat(`-${Math.max(1, Math.round(e.dmg))}`, 'hurt', P.a);
+          if (e.source !== 'heat') this.hurtFloat(hurtLabel(e), e.dmg || 0, 0.6);
           break;
         case 'critter-hit':
           for (let i = 0; i < 6; i++) this.chip(cx(e.x), cx(e.y), i % 2 ? P.a : P.dark, 1.8, 0.8);
@@ -203,9 +210,8 @@ export class Scene {
           this.shake = Math.max(this.shake, 1.2);
           for (let i = 0; i < 4; i++) this.puff(cx(e.x) + (i - 1.5) * 5, cx(e.y) + 8, 3, this.pal.a, 0.4);
           break;
-        case 'blocked':
-          for (let i = 0; i < 4; i++) this.spark(cx(e.x), cx(e.y), P.dark, 0.9);
-          break;
+        case 'blocked': this.onBlocked(e); break;
+        case 'drill-start': case 'move': this.blockAt = null; break;
         case 'depth-record': this.podFloat(`RECORD ${Math.round(e.depth)} m`, 'record', P.b); break;
         case 'core-hit': {
           if (this.coreCool <= 0) {
@@ -327,7 +333,7 @@ export class Scene {
     const amp = k.burst ? 16 * Math.exp(-st * 3) : 2 + 2 * clamp(k.t / CRACK.freeze, 0, 1);
     const sx = amp * (Math.sin(this.t * 71) * 0.6 + Math.sin(this.t * 43 + 1) * 0.4);
     const sy = amp * (Math.sin(this.t * 59 + 2) * 0.6 + Math.sin(this.t * 37) * 0.4);
-    return { zoom, sx, sy, fx: k.x, fy: k.y - this.camY };
+    return { zoom, sx, sy, fx: k.x + this.camX, fy: k.y - this.camY };
   }
 
   drawCrackFx(ctx) {
@@ -467,29 +473,95 @@ export class Scene {
     this.particles.push({ k: 'ring', x, y, r: 2, vr: speed, color, life, max: life, w });
   }
   pickup(wx, wy, icon, color) {
-    this.pickups.push({ x: wx, y: wy - this.camY, icon, color, t: 0, dur: 0.75 + Math.random() * 0.15, bend: (Math.random() - 0.5) * 80 });
+    this.pickups.push({ x: wx + this.camX, y: wy - this.camY, icon, color, t: 0, dur: 0.75 + Math.random() * 0.15, bend: (Math.random() - 0.5) * 80 });
   }
 
   // ---------- floaters (crisp DOM text over the canvas) ----------
   float(wx, wy, text, kind, color) {
-    if (!this.floatersEl || typeof document === 'undefined') return;
+    if (!this.floatersEl || typeof document === 'undefined') return null;
+    const lines = text.split('\n').length;
+    let align = 'c', fh = 10 * lines;
+    [wx, wy, align, fh = 10 * lines] = this.clearSpot(wx, wy, lines);
     if (this.floaters.length > 14) { const old = this.floaters.shift(); old.el.remove(); }
     const el = document.createElement('div');
     el.className = `floater ${kind}`;
     el.textContent = text;
     const big = kind.includes('big');
     Object.assign(el.style, {
-      position: 'absolute', left: '0', top: '0', whiteSpace: 'nowrap', pointerEvents: 'none', zIndex: '3',
-      fontFamily: FONT_HEAD, fontSize: `${Math.round((big ? 16 : 9) * this.cssScale)}px`, lineHeight: '1', letterSpacing: '0.02em',
+      // animation none: scene.js moves floaters itself (a stylesheet animation on transform would pin them to the corner)
+      position: 'absolute', left: '0', top: '0', pointerEvents: 'none', zIndex: '3', animation: 'none',
+      fontFamily: FONT_HEAD, fontSize: `${Math.round((big ? 16 : 9) * this.cssScale)}px`, lineHeight: '1.05', letterSpacing: '0.02em',
+      textAlign: 'center', whiteSpace: text.includes('\n') ? 'pre' : 'nowrap',
       color: color || this.pal.dark, textShadow: `${Math.max(1, this.cssScale * 0.7)}px ${Math.max(1, this.cssScale * 0.7)}px 0 ${this.pal.paper}, -1px -1px 0 ${this.pal.paper}, 1px -1px 0 ${this.pal.paper}, -1px 1px 0 ${this.pal.paper}`,
       willChange: 'transform, opacity',
     });
     this.floatersEl.appendChild(el);
-    this.floaters.push({ el, x: wx, y: wy, age: 0, life: big ? 1.8 : 1.0 });
+    if (align !== 'c') el.style.textAlign = align === 'l' ? 'left' : 'right';
+    const f = { el, x: wx, y: wy, age: 0, life: big ? 1.8 : kind.includes('block') ? 1.6 : kind.includes('hurt') ? 1.3 : 1.0, align, lines, side: align === 'c' ? null : align, h: fh };
+    this.floaters.push(f);
+    return f;
+  }
+  // Floaters never sit on the pod or the rock it is about to drill: anything that would land
+  // near the pod goes beside it, its near edge just clear of the pod, on the side with room
+  // (behind the pod when it drills sideways), and stacks under the ones already there.
+  clearSpot(wx, wy, lines = 1) {
+    const d = this.game?.phase === 'dive' ? this.game.dive : null;
+    if (!d) return [wx, wy, 'c'];
+    const p = d.pod;
+    const px = (p.fx ?? p.x) * C + C / 2, py = (p.fy ?? p.y) * C + C / 2;
+    if (Math.abs(wx - px) > C * 2.5 || Math.abs(wy - py) > C * 2) return [wx, wy, 'c'];
+    let right = p.dir === 'left' ? true : p.dir === 'right' ? false : px < VIEW_W * 0.5;
+    if (px > VIEW_W - C * 5) right = false;
+    if (px < C * 5) right = true;
+    const x = px + (right ? 1 : -1) * C * 0.95;
+    const h = 10 * lines + 2;
+    let y = py - 2;
+    const side = right ? 'l' : 'r';
+    const busy = this.floaters.filter((f) => f.side && f.age < f.life * 0.8 && f.side === side && Math.abs(f.x - x) < 4).sort((a, b) => a.y - b.y);
+    for (const f of busy) if (y + h > f.y - f.h && y < f.y + 2) y = f.y + 2 + h;
+    return [x, y, side, h];
   }
   podFloat(text, kind, color) {
     const p = this.game?.dive?.pod;
-    if (p) this.float((p.fx ?? p.x) * C + C / 2, (p.fy ?? p.y) * C - 4, text, kind, color);
+    if (p) return this.float((p.fx ?? p.x) * C + C / 2, (p.fy ?? p.y) * C - 4, text, kind, color);
+    return null;
+  }
+  // What hurt you, at the pod: "GAS -22", "BURROW WORM -8", "LAVA -3". Hits from the same cause
+  // within `merge` seconds add up in one floater instead of stacking.
+  hurtFloat(label, dmg, merge) {
+    const h = this.lastHurt;
+    if (h && h.label === label && this.t - h.t < merge && this.floaters.includes(h.f)) {
+      h.dmg += dmg; h.t = this.t;
+      h.f.el.textContent = `${label} -${Math.max(1, Math.round(h.dmg))}`;
+      h.f.age = Math.min(h.f.age, 0.25);
+      return;
+    }
+    const f = this.podFloat(`${label} -${Math.max(1, Math.round(dmg))}`, 'hurt', this.pal.a);
+    if (f) this.lastHurt = { label, dmg, f, t: this.t };
+  }
+  // The drill cannot take this cell: clank (sparks, a dull ring, a jolt) and say why, rate limited.
+  onBlocked(e) {
+    const P = this.pal, d = this.game?.dive;
+    const t = tileOf(e.tile);
+    const inside = d && e.x >= 0 && e.x < d.cols && e.y >= 0 && e.y < d.rows;
+    const reason = e.reason || (t?.kind === 'bedrock' ? 'tier' : t?.kind === 'lava' ? 'lava' : !inside ? 'edge' : t && t.kind !== 'empty' && d?.pod?.dir === 'up' ? 'up' : 'floor');
+    const pod = d?.pod;
+    const X = e.x * C + C / 2, Y = e.y * C + C / 2;
+    const ex = pod ? (X + (pod.x * C + C / 2)) / 2 : X, ey = pod ? (Y + (pod.y * C + C / 2)) / 2 : Y;
+    for (let i = 0; i < 7; i++) this.spark(ex, ey, i % 2 ? P.paper : P.dark, 1.1);
+    for (let i = 0; i < 3; i++) this.chip(ex, ey, P.dark, 0.8, 0.5);
+    this.ring(ex, ey, P.dark, 50, 0.3, 1.6);
+    this.shake = Math.max(this.shake, 2.2);
+    this.vib = 0.15;
+    this.blockAt = inside ? { x: e.x, y: e.y, reason, t: this.t } : null;
+    const need = e.need;
+    const needTxt = need == null ? '' : typeof need === 'number' ? `TIER ${need} DRILL` : String(need).toUpperCase();
+    const msg = { tier: needTxt ? `BEDROCK\nNEEDS ${needTxt}` : 'BEDROCK\nTOO HARD', lava: 'LAVA\nCAN\'T DRILL', up: 'CAN\'T DRILL UP', floor: 'SOLID FLOOR' }[reason];
+    if (!msg) return;
+    if (msg === this.blockMsg && this.t - this.blockMsgT < 2.5) return;
+    if (this.t - this.blockMsgT < 0.9) return;
+    this.blockMsg = msg; this.blockMsgT = this.t;
+    this.podFloat(msg, 'warn block', P.dark);
   }
 
   // ---------- update ----------
@@ -528,13 +600,30 @@ export class Scene {
       const look = pod.dir === 'down' ? 36 : pod.dir === 'up' ? -30 : 10;
       const maxCam = Math.max(0, d.rows * C - VIEW_H);
       const target = clamp(py - VIEW_H * 0.42 + look, 0, maxCam);
-      if (!this.camInit) { this.camY = target; this.camInit = true; }
+      // near the left wall the HUD depth gauge would cover the pod: push the world right
+      const pxc = pod.fx ?? pod.x;
+      const tx = clamp((2.6 - pxc) / 2.6, 0, 1) * EDGE_PAN;
+      if (!this.camInit) { this.camY = target; this.camX = tx; this.camInit = true; }
       this.camY += (target - this.camY) * Math.min(1, dt * 5);
+      this.camX += (tx - this.camX) * Math.min(1, dt * 6);
+      if (pod.blocked !== undefined) {
+        // logic keeps pod.blocked while the pod pushes into a cell it cannot drill
+        const b = pod.blocked;
+        if (!b || !(b.x >= 0 && b.x < d.cols && b.y >= 0 && b.y < d.rows)) this.blockAt = null;
+        else if (!this.blockAt || this.blockAt.x !== b.x || this.blockAt.y !== b.y) this.blockAt = { x: b.x, y: b.y, reason: b.reason, t: this.t };
+      } else if (this.blockAt && (pod.drilling || pod.move || this.t - this.blockAt.t > 0.4 && !this.pushing(d))) this.blockAt = null;
     }
     for (const f of this.floaters) f.age += dt;
     const keep = [];
     for (const f of this.floaters) { if (f.age < f.life) keep.push(f); else f.el.remove(); }
     this.floaters = keep;
+  }
+
+  pushing(d) {
+    const b = this.blockAt, inp = this.game?.input, p = d.pod;
+    if (!b || !inp) return false;
+    const v = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] }[inp];
+    return !!v && p.x + v[0] === b.x && p.y + v[1] === b.y;
   }
 
   newDive() {
@@ -546,6 +635,8 @@ export class Scene {
     this.trail = [];
     this.core = null;
     this.crack = null;
+    this.blockAt = null;
+    this.lastHurt = null;
     if (!d) return;
     this.startX = d.pod.x;
     this.trail = [{ x: d.pod.x, y: d.pod.y }];
@@ -625,7 +716,7 @@ export class Scene {
     ctx.fillStyle = this.grain;
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
     ctx.globalCompositeOperation = 'screen';
-    ctx.globalAlpha = 0.55;
+    ctx.globalAlpha = 0.38;
     ctx.fillStyle = this.speck;
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
     ctx.globalAlpha = 1;
@@ -642,11 +733,13 @@ export class Scene {
     const inDive = this.game?.phase === 'dive';
     for (const f of this.floaters) {
       const u = f.age / f.life;
-      const rise = 26 * (1 - Math.pow(1 - Math.min(1, u * 1.6), 3));
-      const x = f.x * s;
+      const rise = (f.side ? 8 : 26) * (1 - Math.pow(1 - Math.min(1, u * 1.6), 3));
+      const x = (f.x + (inDive ? this.camX : 0)) * s;
       const y = (f.y - (inDive ? this.camY : 0) - rise) * s;
       const pop = u < 0.12 ? 0.6 + (u / 0.12) * 0.55 : u < 0.22 ? 1.15 - ((u - 0.12) / 0.1) * 0.15 : 1;
-      f.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -100%) scale(${pop.toFixed(3)})`;
+      const ax = f.align === 'l' ? '0%' : f.align === 'r' ? '-100%' : '-50%';
+      f.el.style.transformOrigin = f.align === 'l' ? 'left bottom' : f.align === 'r' ? 'right bottom' : 'center bottom';
+      f.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(${ax}, -100%) scale(${pop.toFixed(3)})`;
       f.el.style.opacity = u > 0.7 ? ((1 - u) / 0.3).toFixed(3) : '1';
     }
   }
@@ -658,14 +751,16 @@ export class Scene {
     const r0 = Math.max(0, Math.floor(cam / C) - 1);
     const r1 = Math.min(d.rows - 1, Math.ceil((cam + VIEW_H) / C) + 1);
     // sky + surface
+    const cx0 = Math.round(this.camX * this.k) / this.k;
     if (cam < SURF * C + 40) this.drawSky(ctx, cam);
     // ground chunks
     const c0 = Math.floor(r0 / CH), c1 = Math.floor(r1 / CH);
     this.rendered = 0;
     for (let ci = c0; ci <= c1; ci++) {
       const ch = this.chunk(d, ci);
-      ctx.drawImage(ch, 0, ci * CH * C - cam, VIEW_W, CH * C);
+      ctx.drawImage(ch, cx0, ci * CH * C - cam, VIEW_W, CH * C);
     }
+    if (cx0 > 0.5) this.drawWall(ctx, cx0, cam);
     // warm the next chunk below (or above) on quiet frames so scrolling never hitches
     if (!this.rendered) {
       for (const ci of [c1 + 1, c0 - 1]) {
@@ -673,10 +768,11 @@ export class Scene {
       }
     }
     ctx.save();
-    ctx.translate(0, -cam);
+    ctx.translate(cx0, -cam);
     if (cam < SURF * C + 40) this.drawSurfaceProps(ctx, d);
     this.drawLive(ctx, d, r0, r1);
-    this.drawDepthMarks(ctx, d, r0, r1);
+    this.drawBlocked(ctx, d);
+    ctx.save(); ctx.translate(-cx0, 0); this.drawDepthMarks(ctx, d, r0, r1); ctx.restore();
     this.drawCable(ctx, d);
     this.drawCritters(ctx, d);
     this.drawPod(ctx, d);
@@ -909,10 +1005,11 @@ export class Scene {
         let useDirt = dt, useInk = ik, useShade = shade;
         if (t.kind === 'dirt') { useDirt = t; useInk = t.ink || ik; useShade = t.shade ?? shade; }
         const v = (hash2(x >> 1, y >> 1, 41) - 0.5) * 0.08;
-        ink[useInk].fillStyle = halftone(ink[useInk], P[useInk], useShade + v, k, ANGLE[useInk], 2.6);
+        // a fine screen reads as a flat tint on screen: calm ground, the finds carry the dots
+        ink[useInk].fillStyle = rgba(P[useInk], clamp(useShade * 0.7 + v * 0.5, 0.05, 0.6));
         ink[useInk].fillRect(x * C, y * C, C, C);
         const o = other[useInk];
-        ink[o].fillStyle = halftone(ink[o], P[o], 0.06 + bi * 0.05, k, ANGLE[o], 2.6);
+        ink[o].fillStyle = rgba(P[o], 0.03 + bi * 0.03);
         ink[o].fillRect(x * C, y * C, C, C);
         void useDirt;
       }
@@ -927,7 +1024,7 @@ export class Scene {
       const motif = bi % 4;
       const base = dt.shade ?? 0.25;
       // depth: a dark screen that thickens band by band
-      D.fillStyle = halftone(D, P.dark, 0.03 + bi * 0.035, k, ANGLE.dark, 2.6);
+      D.fillStyle = rgba(P.dark, 0.015 + bi * 0.03);
       for (let x = 0; x < cols; x++) if (d.grid[y * cols + x] !== 0) D.fillRect(x * C, y * C, C, C);
       if (motif === 1) {
         // clay: continuous sediment layers across the row (world coords, so rows join)
@@ -944,7 +1041,7 @@ export class Scene {
             if (solid && !gap) { if (!on) { lay.moveTo(X, yy); on = true; } else lay.lineTo(X, yy); } else on = false;
           }
           const L = j === 1 ? ink[ok] : ink[ik];
-          L.strokeStyle = halftone(L, P[j === 1 ? ok : ik], j === 1 ? 0.3 : Math.min(0.75, base + 0.3), k, ANGLE[j === 1 ? ok : ik], 2.2);
+          L.strokeStyle = halftone(L, P[j === 1 ? ok : ik], j === 1 ? 0.18 : Math.min(0.55, base + 0.14), k, ANGLE[j === 1 ? ok : ik], DOT);
           L.lineWidth = thick; L.lineCap = 'round'; L.stroke(lay);
           if (j === 2) { D.strokeStyle = rgba(P.dark, 0.28); D.lineWidth = 0.5; D.stroke(lay); }
         }
@@ -954,23 +1051,23 @@ export class Scene {
         const h = hash2(x, y, 17);
         const X = x * C, Y = y * C;
         if (motif === 0) {
-          if (h < 0.42) {
-            const r = 3 + hash2(x, y, 18) * 5;
+          if (h < 0.26) {
+            const r = 4 + hash2(x, y, 18) * 5;
             const bx = X + hash2(x, y, 19) * C, by = Y + hash2(x, y, 20) * C;
-            ink[ik].fillStyle = halftone(ink[ik], P[ik], base + 0.16, k, ANGLE[ik], 2.6);
+            ink[ik].fillStyle = halftone(ink[ik], P[ik], base * 0.8 + 0.1, k, ANGLE[ik], DOT);
             ink[ik].fill(blobPath(bx, by, r, 7, x * 31 + y, 0.3));
           }
-          if (hash2(x, y, 23) < 0.22) {
+          if (hash2(x, y, 23) < 0.1) {
             // fine roots / fibres
             const rx = X + hash2(x, y, 24) * C, ry = Y + hash2(x, y, 25) * C * 0.5;
-            D.strokeStyle = rgba(P.dark, 0.45); D.lineWidth = 0.55; D.lineCap = 'round';
+            D.strokeStyle = rgba(P.dark, 0.3); D.lineWidth = 0.55; D.lineCap = 'round';
             D.beginPath(); D.moveTo(rx, ry);
             D.bezierCurveTo(rx + 3, ry + 4, rx - 3, ry + 7, rx + 1 + hash2(x, y, 26) * 3, ry + 11);
             D.moveTo(rx + 0.5, ry + 5); D.lineTo(rx + 4, ry + 7.5);
             D.stroke();
           }
         } else if (motif === 2) {
-          if (h < 0.6) {
+          if (h < 0.34) {
             // shale: thin lens-shaped flakes lying flat, a dark shadow under each
             const n = 1 + (h < 0.25 ? 1 : 0);
             for (let j = 0; j < n; j++) {
@@ -982,48 +1079,41 @@ export class Scene {
               const P2 = (u, v) => [px + u * cs - v * sn, py + u * sn + v * cs];
               fl.moveTo(...P2(0, 0)); fl.quadraticCurveTo(...P2(w / 2, -th * 1.4), ...P2(w, 0)); fl.quadraticCurveTo(...P2(w / 2, th * 1.2), ...P2(0, 0)); fl.closePath();
               const L = j ? ink[ok] : ink[ik];
-              L.fillStyle = halftone(L, P[j ? ok : ik], j ? 0.4 : Math.min(0.8, base + 0.32), k, ANGLE[j ? ok : ik], 2.2);
+              L.fillStyle = halftone(L, P[j ? ok : ik], j ? 0.22 : Math.min(0.6, base + 0.16), k, ANGLE[j ? ok : ik], DOT);
               L.fill(fl);
-              D.strokeStyle = rgba(P.dark, 0.5); D.lineWidth = 0.55;
+              D.strokeStyle = rgba(P.dark, 0.3); D.lineWidth = 0.55;
               D.beginPath(); D.moveTo(...P2(1, th * 0.5)); D.quadraticCurveTo(...P2(w / 2, th * 1.4), ...P2(w - 1, th * 0.5)); D.stroke();
             }
           }
         } else if (motif === 3) {
-          if (h < 0.3) {
+          if (h < 0.18) {
             // crystal veins in the other ink
             const vx = X + hash2(x, y, 31) * C, vy = Y + hash2(x, y, 32) * C;
             const a = -0.6 + hash2(x, y, 33) * 0.5;
             const l = 8 + hash2(x, y, 34) * 12;
-            ink[ok].strokeStyle = P[ok]; ink[ok].lineWidth = 0.9; ink[ok].lineCap = 'round';
+            ink[ok].strokeStyle = halftone(ink[ok], P[ok], 0.55, k, ANGLE[ok], 2.2); ink[ok].lineWidth = 0.9; ink[ok].lineCap = 'round';
             ink[ok].beginPath(); ink[ok].moveTo(vx, vy);
             ink[ok].lineTo(vx + Math.cos(a) * l * 0.5, vy + Math.sin(a) * l * 0.5 + 1.5);
             ink[ok].lineTo(vx + Math.cos(a) * l, vy + Math.sin(a) * l);
             ink[ok].stroke();
           }
-          if (h > 0.8) {
-            // a little faceted crystal: ink b body, dark edge, paper facet
-            const qx = X + 4 + hash2(x, y, 35) * (C - 8), qy = Y + 4 + hash2(x, y, 36) * (C - 8);
-            const r = 2 + hash2(x, y, 37) * 1.6;
-            const cr = new Path2D(); cr.moveTo(qx, qy - r * 1.6); cr.lineTo(qx + r, qy); cr.lineTo(qx, qy + r * 1.2); cr.lineTo(qx - r, qy); cr.closePath();
-            ink[ok].fillStyle = P[ok]; ink[ok].fill(cr);
-            D.strokeStyle = rgba(P.dark, 0.7); D.lineWidth = 0.5; D.stroke(cr);
-          } else if (h > 0.45 && h < 0.6) {
+          if (h > 0.45 && h < 0.6) {
             const r = 3 + hash2(x, y, 18) * 4;
-            ink[ik].fillStyle = halftone(ink[ik], P[ik], base + 0.22, k, ANGLE[ik], 2.6);
+            ink[ik].fillStyle = halftone(ink[ik], P[ik], base * 0.8 + 0.12, k, ANGLE[ik], DOT);
             ink[ik].fill(blobPath(X + hash2(x, y, 19) * C, Y + hash2(x, y, 20) * C, r, 6, x * 31 + y, 0.35));
           }
         }
-        if (h > 0.62) {
-          const n = 1 + Math.floor(hash2(x, y, 21) * 3);
+        if (h > 0.86) {
+          const n = 1 + Math.floor(hash2(x, y, 21) * 2);
           for (let j = 0; j < n; j++) {
             const px = X + 2 + hash2(x, y, 22 + j) * (C - 4), py = Y + 2 + hash2(x, y, 30 + j) * (C - 4);
             const pr = 0.6 + hash2(x, y, 40 + j) * 1.3;
             const pc = hash2(x, y, 50 + j) < 0.5 ? D : ink[ok];
-            pc.fillStyle = pc === D ? rgba(P.dark, 0.75) : P[ok];
+            pc.fillStyle = pc === D ? rgba(P.dark, 0.45) : halftone(pc, P[ok], 0.6, k, ANGLE[ok], 2.2);
             pc.fill(blobPath(px, py, pr, 5, x * 7 + y * 3 + j, 0.3));
           }
         }
-        if (motif !== 1 && hash2(x, y, 60) < 0.25) {
+        if (motif !== 1 && hash2(x, y, 60) < 0.1) {
           const sx = X + hash2(x, y, 61) * 8, sy = Y + 3 + hash2(x, y, 62) * (C - 6), len = 6 + hash2(x, y, 63) * 10;
           D.strokeStyle = rgba(P.dark, 0.3); D.lineWidth = 0.6;
           D.beginPath(); D.moveTo(sx, sy); D.quadraticCurveTo(sx + len / 2, sy + (hash2(x, y, 64) - 0.5) * 3, sx + len, sy); D.stroke();
@@ -1043,7 +1133,7 @@ export class Scene {
       if (band.from) { D.strokeStyle = rgba(P.dark, 0.85); D.lineWidth = 1.1; D.stroke(path); }
       const seam = new Path2D(path); seam.lineTo(VIEW_W, by + 7); seam.lineTo(0, by + 7); seam.closePath();
       const ik = TILES[band.dirt]?.ink || 'a';
-      ink[ik].fillStyle = halftone(ink[ik], P[ik], 0.6, k, ANGLE[ik], 2.6);
+      ink[ik].fillStyle = halftone(ink[ik], P[ik], 0.5, k, ANGLE[ik], DOT);
       ink[ik].fill(seam);
     }
 
@@ -1154,13 +1244,12 @@ export class Scene {
         if (HIDDEN.has(t.kind) && !seen) continue;
         const cx = x * C + C / 2, cy = y * C + C / 2;
         if (t.kind === 'rock') this.chunkRock(L2, x, y, cx, cy, P, k);
-        else if (t.kind === 'bedrock') this.chunkBedrock(L2, x, y, cx, cy, P, k);
+        else if (t.kind === 'bedrock') this.chunkBedrock(L2, x, y, cx, cy, P, k, (d.stats?.drillTier ?? 1) < (t.tier ?? 2));
         else if (t.kind === 'ice') this.chunkIce(L2, t, x, y, P, k);
         else if (t.kind === 'core') continue;
         else if (t.kind === 'lava') this.knock(L2, (c) => { c.beginPath(); c.roundRect(x * C + 0.5, y * C + 0.5, C - 1, C - 1, 5); c.fill(); });
         else if (t.kind === 'gas') {
-          this.knock(L2, (c) => c.fill(blobPath(cx, cy, 8.5, 9, i, 0.12)));
-          D.strokeStyle = rgba(P.dark, 0.7); D.lineWidth = 0.8; D.setLineDash([1.2, 1.6]); D.stroke(blobPath(cx, cy, 8.5, 9, i, 0.12)); D.setLineDash([]);
+          this.knock(L2, (c) => { c.beginPath(); c.arc(cx, cy, 10.2, 0, TAU); c.fill(); });
         } else this.chunkIcon(L2, t, cx, cy, P, k, i);
       }
     }
@@ -1200,30 +1289,30 @@ export class Scene {
     }
   }
 
+  // Hard rock: a matte grey boulder in dark ink, a faint tint of the dirt, one crack. No paper
+  // highlight and no outline in colour: it must read as "just stone", never as a find.
   chunkRock(L2, x, y, cx, cy, P, k) {
     const s = x * 13 + y * 7;
-    const rr = 8.4 + hash2(x, y, 90) * 1.4;
-    const shape = blobPath(cx + (hash2(x, y, 91) - 0.5) * 1.2, cy + (hash2(x, y, 92) - 0.5) * 1.2, rr, 6 + Math.floor(hash2(x, y, 93) * 3), s, 0.18);
+    const rr = 8.2 + hash2(x, y, 90) * 1.2;
+    const ox = cx + (hash2(x, y, 91) - 0.5) * 1.2, oy = cy + (hash2(x, y, 92) - 0.5) * 1.2;
+    const shape = blobPath(ox, oy, rr, 6 + Math.floor(hash2(x, y, 93) * 3), s, 0.16);
     this.knock(L2, (c) => { c.fill(shape); });
-    const ik = this.inkAt(x, y) === 'a' ? 'b' : 'a';
-    const o = ik === 'a' ? 'b' : 'a';
-    const I = L2[ik], O = L2[o], D = L2.dark;
-    I.fillStyle = halftone(I, P[ik], 0.62, k, ANGLE[ik], 2.4); I.fill(shape);
-    O.save(); O.clip(shape);
-    O.fillStyle = halftone(O, P[o], 0.4, k, ANGLE[o], 2.4);
-    O.beginPath(); O.arc(cx + 3, cy + 4, 9, 0, TAU); O.fill();
-    O.restore();
-    // facet highlight left in paper, outline and a crack
+    const ik = this.inkAt(x, y);
+    const I = L2[ik], D = L2.dark;
+    I.fillStyle = halftone(I, P[ik], 0.14, k, ANGLE[ik], 2.4); I.fill(shape);
+    D.fillStyle = halftone(D, P.dark, 0.32, k, ANGLE.dark, 2); D.fill(shape);
+    // shaded lower half, slightly denser
+    D.save(); D.clip(shape);
+    D.fillStyle = halftone(D, P.dark, 0.5, k, ANGLE.dark, 2);
+    D.beginPath(); D.arc(ox + 3.5, oy + 4.5, rr * 0.95, 0, TAU); D.fill();
+    D.restore();
     D.save();
-    D.strokeStyle = rgba(P.dark, 0.95); D.lineWidth = 1.1; D.stroke(shape);
-    D.lineWidth = 0.7; D.beginPath();
+    D.strokeStyle = rgba(P.dark, 0.75); D.lineWidth = 0.9; D.stroke(shape);
+    D.lineWidth = 0.6; D.strokeStyle = rgba(P.dark, 0.8); D.beginPath();
     D.translate(cx, cy); D.rotate(hash2(x, y, 94) * TAU); D.translate(-cx, -cy);
-    D.moveTo(cx - 4 + hash2(x, y, 3) * 3, cy - 6); D.lineTo(cx - 1, cy - 1); D.lineTo(cx + 4, cy + 1 + hash2(x, y, 4) * 3);
-    if (hash2(x, y, 95) < 0.6) { D.moveTo(cx - 1, cy - 1); D.lineTo(cx - 3, cy + 5); }
+    D.moveTo(cx - 4 + hash2(x, y, 3) * 3, cy - 5); D.lineTo(cx - 1, cy - 1); D.lineTo(cx + 3.5, cy + 1 + hash2(x, y, 4) * 2.5);
     D.stroke();
     D.restore();
-    const hl = blobPath(cx - 3.5, cy - 3.5, 2.6, 5, s + 1, 0.2);
-    for (const n of ['a', 'b']) { L2[n].save(); L2[n].globalCompositeOperation = 'destination-out'; L2[n].fill(hl); L2[n].restore(); }
   }
 
   chunkIce(L2, t, x, y, P, k) {
@@ -1249,45 +1338,77 @@ export class Scene {
     L2.dark.strokeStyle = rgba(P.dark, 0.8); L2.dark.lineWidth = 0.8; L2.dark.stroke(box);
   }
 
-  chunkBedrock(L2, x, y, cx, cy, P, k) {
+  // Bedrock: a heavy plate of dark ink with a hazard-striped border and, while the drill is
+  // too weak for it, a paper padlock. Unmistakably not "slow rock".
+  chunkBedrock(L2, x, y, cx, cy, P, k, locked = true) {
     const X = x * C, Y = y * C;
-    this.knock(L2, (c) => { c.beginPath(); c.roundRect(X + 0.6, Y + 0.6, C - 1.2, C - 1.2, 2.5); c.fill(); });
-    const D = L2.dark;
-    D.fillStyle = rgba(P.dark, 0.88);
-    D.beginPath(); D.roundRect(X + 0.6, Y + 0.6, C - 1.2, C - 1.2, 2.5); D.fill();
-    D.save();
-    D.globalCompositeOperation = 'destination-out';
-    D.fillStyle = hatch(D, '#000', k, 3.2, 0.7, 45);
-    D.beginPath(); D.roundRect(X + 2, Y + 2, C - 4, C - 4, 1.5); D.fill();
-    D.restore();
-    const B = L2.b;
-    B.fillStyle = halftone(B, P.b, 0.5, k, ANGLE.b, 2.4);
-    B.beginPath(); B.roundRect(X + 0.6, Y + 0.6, C - 1.2, C - 1.2, 2.5); B.fill();
-    // rivet marks
-    D.fillStyle = P.dark;
-    for (const [dx, dy] of [[3.5, 3.5], [C - 3.5, 3.5], [3.5, C - 3.5], [C - 3.5, C - 3.5]]) { D.beginPath(); D.arc(X + dx, Y + dy, 1.1, 0, TAU); D.fill(); }
+    const plate = new Path2D(); plate.roundRect(X + 0.4, Y + 0.4, C - 0.8, C - 0.8, 2);
+    this.knock(L2, (c) => c.fill(plate));
+    const D = L2.dark, A = L2.a;
+    D.fillStyle = P.dark; D.fill(plate);
+    // hazard border: diagonal bands knocked out of the dark and printed in ink a
+    const inner = new Path2D(); inner.roundRect(X + 3.6, Y + 3.6, C - 7.2, C - 7.2, 1);
+    const band = new Path2D(plate); band.addPath(inner);
+    const stripes = new Path2D();
+    for (let j = -C; j < C * 2; j += 5) { stripes.moveTo(X + j, Y); stripes.lineTo(X + j + 2.5, Y); stripes.lineTo(X + j + 2.5 - C, Y + C); stripes.lineTo(X + j - C, Y + C); stripes.closePath(); }
+    for (const c of [D, A]) {
+      c.save(); c.clip(band, 'evenodd'); c.clip(stripes);
+      if (c === D) { c.globalCompositeOperation = 'destination-out'; c.fillStyle = '#000'; } else c.fillStyle = P.a;
+      c.fillRect(X, Y, C, C);
+      c.restore();
+    }
+    if (locked) {
+      // padlock knocked to paper: shackle arc + body with a dark keyhole
+      const lx = cx, ly = cy + 1;
+      this.knock({ dark: D }, (c) => {
+        c.beginPath(); c.roundRect(lx - 3.4, ly - 1.4, 6.8, 5, 1); c.fill();
+        c.lineWidth = 1.4; c.strokeStyle = '#000'; c.beginPath(); c.arc(lx, ly - 1.6, 2.2, Math.PI, 0); c.stroke();
+      });
+      D.fillStyle = P.dark; D.beginPath(); D.arc(lx, ly + 0.6, 0.85, 0, TAU); D.fill(); D.fillRect(lx - 0.4, ly + 0.6, 0.8, 1.9);
+    } else {
+      // within reach of the bit: the same plate, a lighter centre and no lock
+      this.knock({ dark: D }, (c) => c.fill(inner));
+      D.fillStyle = halftone(D, P.dark, 0.7, k, ANGLE.dark, 2); D.fill(inner);
+    }
   }
 
   chunkIcon(L2, t, cx, cy, P, k, i) {
     const name = t.icon || ICON.ore;
     const p = iconPath(name);
-    const size = t.kind === 'ore' ? 16.5 : 16;
+    if (t.kind === 'ore') {
+      // Ore is the brightest thing in the ground: a solid coin of its own ink (the colour of its
+      // cargo slot) on a paper halo, the icon knocked out in paper, a crisp dark rim.
+      const ik = t.ink || 'a', ok = ik === 'a' ? 'b' : 'a';
+      const disc = new Path2D(); disc.arc(cx, cy, 8.8, 0, TAU);
+      this.knock(L2, (c) => { c.beginPath(); c.arc(cx, cy, 10.4, 0, TAU); c.fill(); });
+      const I = L2[ik], O = L2[ok], D = L2.dark;
+      I.fillStyle = P[ik]; I.fill(disc);
+      // a thin rim of the other ink, off register, so the coin pops on its own colour of dirt
+      O.lineWidth = 1.2; O.strokeStyle = P[ok]; O.beginPath(); O.arc(cx + 0.5, cy + 0.6, 9.4, 0, TAU); O.stroke();
+      D.lineWidth = 0.8; D.strokeStyle = P.dark; D.stroke(disc);
+      // icon: dark drop shadow inside the coin, then paper
+      D.save(); D.clip(disc);
+      withIcon(D, cx + 0.8, cy + 0.9, 12.5, 0, false, () => { D.fillStyle = rgba(P.dark, 0.85); D.fill(p); });
+      D.restore();
+      this.knock(L2, (c) => withIcon(c, cx, cy, 12.5, 0, false, () => c.fill(p)));
+      return;
+    }
+    const size = 16;
     let main = t.ink || 'a', shadow = 'dark';
     if (t.kind === 'fuel') { main = 'b'; shadow = 'a'; }
     if (t.kind === 'crate') { main = 'dark'; shadow = 'a'; }
     if (t.kind === 'fossil') { main = 'dark'; shadow = 'b'; }
     if (t.kind === 'artifact') { main = 'a'; shadow = 'b'; }
-    const val = t.value || 0;
     // paper halo (knock out every ink)
     this.knock(L2, (c) => withIcon(c, cx, cy, size, 0, false, (s) => {
       c.lineJoin = 'round'; c.lineWidth = 4.4 / s; c.strokeStyle = '#000'; c.stroke(p); c.fill(p);
     }));
-    // a small backing disc for valuable finds
-    if (val >= 10 || t.kind === 'artifact') {
+    if (t.kind === 'fossil' || t.kind === 'artifact') {
+      // finds sit on a paper plate with a dotted ring (light, never a dark blob like gas)
+      this.knock(L2, (c) => { c.beginPath(); c.arc(cx, cy, 10, 0, TAU); c.fill(); });
       const c = L2[shadow];
-      c.fillStyle = halftone(c, P[shadow], 0.35, k, ANGLE[shadow], 2.2);
-      c.beginPath(); c.arc(cx, cy, 9.5, 0, TAU); c.fill();
-      this.knock(L2, (cc) => withIcon(cc, cx, cy, size, 0, false, (s) => { cc.lineWidth = 2.2 / s; cc.strokeStyle = '#000'; cc.stroke(p); }));
+      c.lineWidth = 1.1; c.setLineDash([1.6, 1.4]); c.strokeStyle = P[shadow];
+      c.beginPath(); c.arc(cx, cy, 9.4, 0, TAU); c.stroke(); c.setLineDash([]);
     }
     const S = L2[shadow];
     withIcon(S, cx + 0.9, cy + 0.9, size, 0, false, () => { S.fillStyle = shadow === 'dark' ? P.dark : P[shadow]; S.fill(p); });
@@ -1314,14 +1435,19 @@ export class Scene {
         if (tt.kind === 'lava' && seen) {
           const pulse = 0.5 + 0.5 * Math.sin(t * 2.2 + x + y * 1.7);
           const li = tt.ink || 'a', lo = li === 'a' ? 'b' : 'a';
-          ctx.fillStyle = halftone(ctx, P[li], 0.18 + pulse * 0.12, k, ANGLE[li], 3);
-          ctx.beginPath(); ctx.arc(cx, cy, 16 + pulse * 3, 0, TAU); ctx.fill();
+          ctx.fillStyle = halftone(ctx, P[li], 0.22 + pulse * 0.14, k, ANGLE[li], 3);
+          ctx.beginPath(); ctx.arc(cx, cy, 17 + pulse * 3, 0, TAU); ctx.fill();
           ctx.save();
           ctx.beginPath(); ctx.roundRect(x * C + 0.5, y * C + 0.5, C - 1, C - 1, 5); ctx.clip();
-          ctx.fillStyle = P[li]; ctx.fillRect(x * C, y * C, C, C);
-          ctx.translate(0, -(t * 6) % 6);
-          ctx.fillStyle = halftone(ctx, P[lo], 0.25 + pulse * 0.25, k, ANGLE[lo], 3);
-          ctx.fillRect(x * C, y * C - 6, C, C + 12);
+          // molten: the hot ink glowing through cracks between drifting crust plates of the other ink
+          ctx.fillStyle = P[lo]; ctx.fillRect(x * C, y * C, C, C);
+          ctx.fillStyle = halftone(ctx, P[li], 0.12 + pulse * 0.14, k, ANGLE[li], 2.4); ctx.fillRect(x * C, y * C, C, C);
+          ctx.fillStyle = P[li];
+          for (let j = 0; j < 4; j++) {
+            const ph = t * 0.35 + hash2(x, y, 120 + j) * TAU;
+            const bx = x * C + 4 + (j % 2) * 11 + Math.sin(ph) * 1.4, by = y * C + 4 + (j >> 1) * 11 + Math.cos(ph * 0.8) * 1.4;
+            ctx.fill(blobPath(bx, by, 4.2 + hash2(x, y, 130 + j) * 1.4, 6, x * 9 + y * 5 + j, 0.3));
+          }
           ctx.restore();
           // bubbles: paper
           ctx.save();
@@ -1334,22 +1460,42 @@ export class Scene {
             ctx.beginPath(); ctx.arc(bx, by, 0.8 + ph * 1.6, 0, TAU); ctx.fill();
           }
           ctx.restore();
-          ctx.strokeStyle = P.dark; ctx.lineWidth = 1;
+          ctx.strokeStyle = P.dark; ctx.lineWidth = 1.4;
           ctx.beginPath(); ctx.roundRect(x * C + 0.5, y * C + 0.5, C - 1, C - 1, 5); ctx.stroke();
+          // flames licking up from the top edge when open above, and a wavy heat shimmer
+          const up = y > 0 ? d.grid[i - cols] : 1;
+          if (!up || TILES[TILE_IDS[up]]?.kind !== 'lava') {
+            ctx.fillStyle = P[li];
+            for (let j = 0; j < 3; j++) {
+              const fx = x * C + 4 + j * 6, fh = 3 + 3 * (0.5 + 0.5 * Math.sin(t * 9 + j * 2.1 + x));
+              ctx.beginPath(); ctx.moveTo(fx - 2.6, y * C + 2); ctx.quadraticCurveTo(fx - 1, y * C - fh * 0.4, fx + Math.sin(t * 7 + j) * 1.2, y * C + 1 - fh); ctx.quadraticCurveTo(fx + 1, y * C - fh * 0.4, fx + 2.6, y * C + 2); ctx.fill();
+            }
+            if (!up) {
+              ctx.strokeStyle = halftone(ctx, P[li], 0.6, k, ANGLE[li], 2); ctx.lineWidth = 0.9;
+              for (let j = 0; j < 2; j++) {
+                const ph = (t * 0.8 + j * 0.5 + hash2(x, y, 9)) % 1;
+                const yy = y * C - 4 - ph * 14;
+                ctx.globalAlpha = 1 - ph;
+                ctx.beginPath();
+                for (let X = 0; X <= 16; X += 2) { const px = x * C + 2 + X, py = yy + Math.sin(X * 0.8 + t * 6) * 1.2; if (X) ctx.lineTo(px, py); else ctx.moveTo(px, py); }
+                ctx.stroke();
+              }
+              ctx.globalAlpha = 1;
+            }
+          }
         } else if (tt.kind === 'gas' && seen) {
-          const w = Math.sin(t * 3 + i) * 0.12;
-          ctx.fillStyle = halftone(ctx, P.b, 0.22, k, ANGLE.b, 2.4);
-          ctx.beginPath(); ctx.arc(cx, cy, 7.5 + Math.sin(t * 2 + i) * 0.8, 0, TAU); ctx.fill();
-          drawIconPrint(ctx, tt.icon || ICON.gas, cx + Math.sin(t * 2.3 + i) * 0.6, cy + Math.cos(t * 1.9 + i) * 0.6, 13, { main: P.b, shadow: P.dark, off: [0.7, 0.7], rot: w });
+          this.drawGas(ctx, cx, cy, i, tt);
         } else if ((tt.kind === 'ore' || tt.kind === 'artifact') && seen) {
-          const ph = (t * 0.5 + hash2(x, y, 77)) % 1;
-          const big = tt.kind === 'artifact' || (tt.value || 0) >= 10;
-          if (ph < (big ? 0.3 : 0.16)) {
-            const s = Math.sin((ph / (big ? 0.3 : 0.16)) * Math.PI) * (big ? 3.6 : 2.6);
+          const ph = (t * 0.55 + hash2(x, y, 77)) % 1;
+          const win = 0.34;
+          if (ph < win) {
+            // glint: a four-point paper star with a dark core, at the coin's upper right
+            const s = Math.sin((ph / win) * Math.PI) * 4.2;
+            const gx = cx + 5 + hash2(x, y, 78) * 2, gy = cy - 5.5;
             ctx.save(); ctx.globalCompositeOperation = 'source-over'; ctx.fillStyle = P.paper;
-            star(ctx, cx + 4 + hash2(x, y, 78) * 3, cy - 5, s + 0.8);
+            star(ctx, gx, gy, s + 1);
             ctx.restore();
-            ctx.fillStyle = P.dark; star(ctx, cx + 4 + hash2(x, y, 78) * 3, cy - 5, s * 0.55);
+            ctx.fillStyle = P.dark; star(ctx, gx, gy, s * 0.5);
           }
           if (tt.kind === 'artifact') {
             ctx.save(); ctx.translate(cx, cy); ctx.rotate(t * 0.6);
@@ -1371,6 +1517,48 @@ export class Scene {
         this.drawCrack(ctx, dr.x, dr.y, prog, d.pod);
       }
     }
+  }
+
+  // Gas: a dark lumpy cloud that breathes and wobbles, a dashed warning ring in ink a that
+  // turns, and a paper hazard triangle. Nothing else in the ground looks like it.
+  drawGas(ctx, cx, cy, i, tt) {
+    const P = this.pal, k = this.k, t = this.t;
+    const br = Math.sin(t * 2.4 + i) * 0.7;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(Math.sin(t * 1.7 + i) * 0.08);
+    const cloud = new Path2D();
+    const lobes = [[-5, 1.6, 5], [0, -3.4, 5.8], [5, 0.9, 5], [0.5, 3.8, 4.8], [-1.6, -0.4, 4.4]];
+    for (const [lx, ly, lr] of lobes) {
+      const w = Math.sin(t * 3.1 + lx + i) * 0.45;
+      cloud.moveTo(lx + lr + br * 0.4 + w, ly); cloud.arc(lx + w, ly, lr + br * 0.4, 0, TAU);
+    }
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = halftone(ctx, P.dark, 0.78, k, ANGLE.dark, 2);
+    ctx.fill(cloud);
+    ctx.fillStyle = halftone(ctx, P.b, 0.55, k, ANGLE.b, 2.2);
+    ctx.save(); ctx.translate(MIS[0], MIS[1]); ctx.fill(cloud); ctx.restore();
+    // warning ring
+    ctx.rotate(t * 0.9);
+    const rr = 10.6 + Math.max(0, Math.sin(t * 4 + i)) * 1.2;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.lineWidth = 3.2; ctx.strokeStyle = rgba(P.paper, 0.85);
+    ctx.beginPath(); ctx.arc(0, 0, rr, 0, TAU); ctx.stroke();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.lineWidth = 1.8; ctx.setLineDash([3, 2.2]);
+    ctx.strokeStyle = P.a; ctx.beginPath(); ctx.arc(0, 0, rr, 0, TAU); ctx.stroke();
+    ctx.lineDashOffset = 2.6; ctx.setLineDash([2.4, 2.8]);
+    ctx.strokeStyle = P.dark; ctx.lineWidth = 1.8; ctx.beginPath(); ctx.arc(0, 0, rr, 0, TAU); ctx.stroke();
+    ctx.setLineDash([]); ctx.lineDashOffset = 0;
+    ctx.rotate(-t * 0.9);
+    // hazard triangle in paper with a dark bang
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = P.paper; ctx.strokeStyle = P.dark; ctx.lineWidth = 0.7; ctx.lineJoin = 'round';
+    ctx.beginPath(); ctx.moveTo(0, -4.4); ctx.lineTo(4.4, 3.2); ctx.lineTo(-4.4, 3.2); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = P.dark;
+    ctx.fillRect(-0.55, -1.9, 1.1, 2.9); ctx.fillRect(-0.55, 1.6, 1.1, 1);
+    ctx.restore();
+    void tt;
   }
 
   drawCrack(ctx, x, y, prog, pod) {
@@ -1647,6 +1835,43 @@ export class Scene {
     }
   }
 
+  // The planet's side wall, shown when the view slides right at the left edge: a cut face in
+  // dark ink with a heavy hatch (the same "you cannot go here" language as bedrock).
+  drawWall(ctx, w, cam) {
+    const P = this.pal;
+    const top = Math.max(0, SURF * C - cam);
+    if (top >= VIEW_H) return;
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = halftone(ctx, P.dark, 0.7, this.k, ANGLE.dark, 2.2);
+    ctx.fillRect(0, top, w, VIEW_H - top);
+    ctx.fillStyle = hatch(ctx, P.dark, this.k, 4, 1.4, 45);
+    ctx.fillRect(0, top, w, VIEW_H - top);
+    ctx.fillStyle = P.dark; ctx.fillRect(w - 1.6, top, 1.6, VIEW_H - top);
+    ctx.restore();
+  }
+
+  // While the pod pushes into a cell it cannot drill: the cell rings in ink a and, for bedrock,
+  // its padlock flashes. Nothing else changes on the cell (no crack, no paler screen).
+  drawBlocked(ctx, d) {
+    const b = this.blockAt;
+    if (!b || d.pod.drilling) return;
+    const P = this.pal;
+    const u = this.t - b.t;
+    const pulse = 0.5 + 0.5 * Math.cos(u * 10);
+    const X = b.x * C, Y = b.y * C;
+    ctx.save();
+    ctx.strokeStyle = P.a; ctx.lineWidth = 1.8 + pulse * 1.4;
+    ctx.beginPath(); ctx.roundRect(X - 1, Y - 1, C + 2, C + 2, 3); ctx.stroke();
+    if (b.reason !== 'tier') {
+      // a "no" sign on the cell (bedrock already shows its padlock)
+      const mx = X + C / 2, my = Y + C / 2;
+      ctx.fillStyle = P.paper; ctx.beginPath(); ctx.arc(mx, my, 5, 0, TAU); ctx.fill();
+      ctx.strokeStyle = P.dark; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(mx, my, 4.2, 0, TAU); ctx.moveTo(mx - 3, my - 3); ctx.lineTo(mx + 3, my + 3); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   drawDepthMarks(ctx, d, r0, r1) {
     const P = this.pal;
     ctx.save();
@@ -1736,11 +1961,12 @@ export class Scene {
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(ANG[dir] ?? 0);
-    if (y > SURF * C) {
-      const gr = ctx.createLinearGradient(0, 8, 0, 44);
-      gr.addColorStop(0, rgba(P.paper, 0.4)); gr.addColorStop(1, rgba(P.paper, 0));
+    if (y > SURF * C && !this.blockAt) {
+      // faint, and starting past the cell ahead: a paler cell must never look like drilling
+      const gr = ctx.createLinearGradient(0, 22, 0, 50);
+      gr.addColorStop(0, rgba(P.paper, 0.22)); gr.addColorStop(1, rgba(P.paper, 0));
       ctx.fillStyle = gr;
-      ctx.beginPath(); ctx.moveTo(-5, 8); ctx.lineTo(5, 8); ctx.lineTo(15, 44); ctx.lineTo(-15, 44); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(-8, 22); ctx.lineTo(8, 22); ctx.lineTo(16, 50); ctx.lineTo(-16, 50); ctx.closePath(); ctx.fill();
     }
     const tilt = pod.falling ? Math.sin(this.t * 20) * 0.05 : 0;
     ctx.rotate(tilt);
@@ -1824,7 +2050,7 @@ export class Scene {
         ctx.globalCompositeOperation = 'multiply';
         ctx.fillStyle = halftone(ctx, P.a, 0.55, this.k, ANGLE.a, 3); ctx.fillRect(0, 0, VIEW_W, VIEW_H);
         // the core stays white-hot against the ink: a paper disc, outlined in both inks off register
-        const r = cr.R * 1.1, x = cr.x, y = cr.y - this.camY;
+        const r = cr.R * 1.1, x = cr.x + this.camX, y = cr.y - this.camY;
         ctx.globalCompositeOperation = 'source-over';
         ctx.fillStyle = P.paper; ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
         ctx.globalCompositeOperation = 'multiply';
@@ -2241,6 +2467,17 @@ function makeCracks(seed) {
 }
 
 // The drill pod, drawn in local space with the drill pointing down (+y). About 22 px tall.
+// The cause of a 'hurt' event, as one short word for the floater.
+function hurtLabel(e) {
+  const src = e.source;
+  if (src === 'critter' || e.critter) return (DATA.CRITTERS?.[e.critter]?.name || 'Worm').split(' ').pop().toUpperCase();
+  if (src === 'heat' || src === 'lava') return 'LAVA';
+  const t = tileOf(src);
+  if (src === 'gas' || t?.kind === 'gas') return t && t.name && src !== 'gas' ? (t.name.split(' ')[0] || 'GAS').toUpperCase() : 'GAS';
+  if (t?.kind === 'lava') return (t.name || 'LAVA').split(' ')[0].toUpperCase();
+  return typeof src === 'string' && src ? src.toUpperCase() : 'HIT';
+}
+
 export function drawPodShape(ctx, P, k, t, drilling) {
   const body = new Path2D(); body.roundRect(-8, -11, 16, 14, 5);
   const cone = new Path2D(); cone.moveTo(-6.5, 2); cone.lineTo(6.5, 2); cone.lineTo(0.5, 12.5); cone.lineTo(-0.5, 12.5); cone.closePath();

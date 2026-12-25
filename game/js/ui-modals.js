@@ -1,7 +1,7 @@
 // Every modal of the page: title, intro, haul tally, core cracked, launch, win, offline earnings,
 // codex, settings and credits. One modal at a time; later ones wait in a queue.
 import { ENDLESS, PLANETS, TILES, ARTIFACTS, FOSSILS, TEXT, WORLD } from './data.js';
-import { $, esc, ci, fmt, money, clock, inkCls, statText } from './ui-util.js';
+import { $, esc, ci, fmt, money, clock, inkCls, statText, corePct } from './ui-util.js';
 
 const MPR = WORLD.metresPerRow || 2;
 const REASON = {
@@ -119,20 +119,38 @@ export class Modals {
     const rows = [];
     const ores = Object.entries(h.ore || {}).sort((a, b) => b[1].value - a[1].value);
     for (const [id, o] of ores) rows.push({ icon: TILES[id]?.icon || 'ore', ink: inkCls(id), name: TILES[id]?.name || id, ct: `x${o.count}`, v: o.value });
-    for (const [id, n] of Object.entries(h.lost || {})) rows.push({ icon: TILES[id]?.icon || 'ore', ink: 'd', name: `${TILES[id]?.name || id} lost`, ct: `x${n}`, v: 0, cls: 'lost', txt: 'LOST' });
     if (h.crateCredits) rows.push({ icon: 'wooden-crate', ink: 'b', name: 'Supply crates', ct: '', v: h.crateCredits });
     if (h.bounty) rows.push({ icon: 'leeching-worm', ink: 'a', name: 'Critter bounties', ct: '', v: h.bounty });
     for (const id of h.fossils || []) { const f = FOSSILS.find((x) => x.id === id); rows.push({ icon: f?.icon || 'ammonite-fossil', ink: 'a', name: `Fossil: ${f?.name || id}`, ct: 'NEW', v: null, cls: 'hl' }); }
     if (h.fossilCredits) rows.push({ icon: 'ammonite-fossil', ink: 'a', name: 'Fossil sales', ct: '', v: h.fossilCredits });
     for (const id of h.artifacts || []) { const a = ARTIFACTS.find((x) => x.id === id); rows.push({ icon: a?.icon || 'glowing-artifact', ink: 'b', name: `Artifact: ${a?.name || id}`, ct: a ? statLine(a) : '', v: null, cls: 'hl2' }); }
+    // Everything lost goes on one line (so a wreck card never grows past the window).
+    const lostIds = Object.entries(h.lost || {}).filter(([, n]) => n > 0);
+    const lostN = lostIds.reduce((a, [, n]) => a + n, 0);
+    if (lostN) {
+      const what = lostIds.sort((a, b) => b[1] - a[1]).map(([id, n]) => `${n} ${TILES[id]?.name || id}`).join(', ');
+      rows.push({ icon: h.reason === 'wreck' ? 'broken-shield' : 'fuel-tank', ink: 'd', name: `Lost: ${what}`, ct: '', v: 0, cls: 'lost', txt: 'LOST' });
+    }
     if (!rows.length) rows.push({ icon: 'empty-hourglass', ink: 'd', name: 'Nothing this time', ct: '', v: 0 });
+    // How the dive ended, in one plain line: what wrecked you, what the winch cost, or that you kept it all.
+    const keptN = Object.values(h.ore || {}).reduce((a, o) => a + (o.count || 0), 0);
+    const lostPct = lostN ? Math.round((lostN / (lostN + keptN)) * 100) : 0;
+    let verdict = '';
+    if (h.reason === 'wreck') {
+      const cause = this.ui.wreckCause?.(h);
+      verdict = `<div class="verdict bad">${ci('broken-shield')}<span><b>Wrecked${cause ? ` by ${esc(cause)}` : ''}.</b> ${lostN ? `The winch saved what it could: lost ${lostPct}% of the cargo.` : 'Nothing in the hold was lost.'}</span></div>`;
+    } else if (h.reason === 'fuel') {
+      verdict = `<div class="verdict warn">${ci('fuel-tank')}<span><b>Emergency winch:</b> ${lostN ? `lost ${lostPct}% of the cargo.` : 'kept the cargo this time.'} Press <kbd>E</kbd> before the tank runs dry to keep it all.</span></div>`;
+    } else if (h.reason === 'surface') {
+      verdict = `<div class="verdict good">${ci('return-arrow')}<span><b>Surfaced:</b> kept everything.</span></div>`;
+    }
     const p = PLANETS[h.planet ?? this.game.meta.planet];
     const coreMax = h.coreMax || p.core.hp;
     const meta = [
       `<div class="${h.record ? 'rec' : ''}">${h.record ? 'NEW RECORD' : 'DEPTH'}<b>${h.depth} m</b></div>`,
       `<div>TIME<b>${clock(h.time)}</b></div>`,
       h.coreDamage ? `<div>CORE DAMAGE<b>${fmt(h.coreDamage)}</b></div>` : '',
-      h.coreDamage && !h.cracked ? `<div>CORE LEFT<b>${Math.round((h.coreHp / coreMax) * 100)}%</b></div>` : '',
+      h.coreDamage && !h.cracked ? `<div>CORE LEFT<b>${corePct(h.coreHp, coreMax)}%</b></div>` : '',
       h.shards ? `<div class="rec">SHARDS<b>+${h.shards}</b></div>` : '',
     ].join('');
     const head = h.recovered
@@ -141,15 +159,16 @@ export class Modals {
       <p>The page closed mid-dive. The winch brought the pod up with everything it held.</p>`
       : `<div class="haul-head"><span class="reason-stamp ${h.reason}">${r.stamp}</span></div>
       <h1>${riso(h.cracked ? 'CORE CRACKED' : r.title)}</h1>
-      <p>${esc(r.text())}</p>`;
+      ${verdict || `<p>${esc(r.text())}</p>`}`;
     const html = `${head}
       <div class="tally" id="tally">
         ${rows.map((x, i) => `<div class="trow ${x.cls || ''}" data-i="${i}">${ci(x.icon, x.ink)}<span class="nm">${esc(x.name)}</span><span class="ct">${esc(x.ct)}</span><span class="v">${x.txt || (x.v == null ? '' : '$0')}</span></div>`).join('')}
         <div class="trow total" id="tallyTotal"><span class="nm">TOTAL</span><span class="v">$0</span></div>
       </div>
       <div class="haul-meta">${meta}</div>
-      <div class="row"><button class="btn big dive" data-act="continue">${ci('coins')}<span>CONTINUE</span></button></div>`;
+      <div class="row sticky-row"><button class="btn big dive" data-act="continue">${ci('coins')}<span>CONTINUE</span><kbd class="key">ENTER</kbd></button></div>`;
     this.show('haul', html, {
+      size: 'haul',
       onContinue: onDone, onClose: onDone,
       after: (card) => this.runTally(card, rows, h.total),
     });

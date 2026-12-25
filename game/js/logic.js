@@ -4,7 +4,7 @@
 // crate, ore, artifact, fossil, core) and the default tile ids 'rock' and 'bedrock'.
 import {
   WORLD, TILES, TILE_IDS, PLANETS, UPGRADES, PERKS, ARTIFACTS, FOSSILS, CRITTERS, ENDLESS,
-  levelCost, perkCost as perkCostOf, computeStats,
+  levelCost, perkCost as perkCostOf, computeStats, STAT_INFO,
 } from './data.js';
 import { makeRng } from './rng.js';
 
@@ -75,13 +75,39 @@ export function canDrillTile(tile, stats) {
   return true;
 }
 
+// Name of the upgrade that brings the drill to `tier` (the n-th drillTier upgrade), e.g. 'Diamond Bit'.
+export function tierUpgradeName(tier) {
+  const base = 1; // BASE_STATS.drillTier
+  const ups = UPGRADES.filter((u) => u.stat === 'drillTier');
+  return (ups[Math.max(0, tier - base - 1)] || ups[ups.length - 1])?.name ?? null;
+}
+
+// Prints a stat value the way STAT_INFO says (used by upgradePreview).
+export function fmtStat(info, v) {
+  if (v == null || Number.isNaN(v)) return '-';
+  const u = info.unit || '';
+  switch (info.fmt) {
+    case 'x': return `x${v.toFixed(2)}`;
+    case 'pct': return `${Math.round(v * 100)}%`;
+    case 'n1': return `${v.toFixed(1)}${u}`;
+    case 'n2': return `${v.toFixed(2)}${u}`;
+    case 'blast': { const n = Math.round(v) * 2 + 1; return `${n}x${n}`; }
+    case 'speed': return `${(1 / v).toFixed(1)} cells/s`;
+    default: return `${Math.round(v * 100) / 100}${u}`;
+  }
+}
+
 // ---------------------------------------------------------------- world generation
 
 // Builds the grid for a dive. Deterministic for (planetIndex, seed, opts).
-// opts: { coreHp, coreMax, skipArtifacts: [ids], skipFossils: [ids] }
+// opts: { coreHp, coreMax, skipArtifacts: [ids], skipFossils: [ids], diveSeed, dug: Uint8Array }
+// The planet is persistent: `seed` is the planet's world seed (meta.worldSeed) and fixes the terrain
+// (dirt bands, hard rock, bedrock, ice, lava/acid lakes, the shelf). `dug` (the planet's dug map) is
+// carved out of that terrain, so old shafts are open. Then `diveSeed` rolls what regrows each dive, only
+// in undug ground: ores, gas/spore pockets, fuel cells, crates, fossils, artifacts and critters.
 export function buildWorld(planetIndex, seed, opts = {}) {
   const planet = PLANETS[planetIndex];
-  const rng = makeRng(hashSeed(seed, planetIndex + 1));
+  let rng = makeRng(hashSeed(seed, planetIndex + 1)); // terrain; switched to the dive rng after carving
   const cols = WORLD.cols;
   const S = S_ROWS();
   const depth = planet.depth;
@@ -115,11 +141,11 @@ export function buildWorld(planetIndex, seed, opts = {}) {
   const randCell = (gFrom, gTo) => [rng.int(0, cols - 1), S + rng.int(gFrom, Math.max(gFrom, gTo - 1))];
   const safeStart = (x, y) => y - S < 6 && Math.abs(x - startX) <= 3; // an easy shaft near the surface
 
-  // 2. band contents
-  for (const band of planet.bands) {
+  // 2. terrain per band (world seed): hard rock, bedrock, ice and the like, lava/acid lakes
+  const TERRAIN_KINDS = new Set(['dirt', 'rock', 'bedrock', 'ice']);
+  const bandCtx = (band) => {
     const from = band.from, to = Math.min(band.to, depth);
     const cells = (to - from) * cols;
-    if (cells <= 0) continue;
     const dI = dirtOf(band);
     const inBand = (x, y) => inb(x, y) && y - S >= from && y - S < to;
     // Random-walk clumps; expected cells placed ~= prob * cells (clumps overlap a little).
@@ -137,34 +163,18 @@ export function buildWorld(planetIndex, seed, opts = {}) {
         }
       }
     };
+    const extras = [...pairs(band.tiles), ...pairs(band.extra)];
+    return { from, to, cells, dI, inBand, scatter, extras };
+  };
+  for (const band of planet.bands) {
+    const { from, to, cells, inBand, scatter, extras } = bandCtx(band);
+    if (cells <= 0) continue;
     scatter(idxOf(band.rockTile || 'rock', 'rock'), band.rock, 3);
     scatter(idxOf(band.bedrockTile || 'bedrock', 'bedrock'), band.bedrock, 2);
-    scatter(gasI, band.gas, 1);
-    scatter(fuelI, band.fuel, 1);
-    scatter(crateI, band.crate, 1);
-    const extras = [...pairs(band.tiles), ...pairs(band.extra)];
     for (const [id, p] of extras) {
       const ti = idxOf(id);
-      if (ti >= 0 && KIND[ti] === 'lava') continue; // lava-kind extras (acid) are placed as lakes below
+      if (ti < 0 || !TERRAIN_KINDS.has(KIND[ti])) continue; // lava-kind extras (acid) are lakes below; pickups regrow per dive
       scatter(ti, p, KIND[ti] === 'ice' ? 3 : 1);
-    }
-    // ore veins: random-walk clusters of 1..5 (avg 3) that replace dirt or rock
-    for (const [id, p] of pairs(band.ores)) {
-      const oI = idxOf(id);
-      if (oI < 0 || !(p > 0)) continue;
-      const veins = Math.max(0, Math.round((p * cells) / 3 + rng.next() - 0.5));
-      for (let v = 0; v < veins; v++) {
-        let [x, y] = randCell(from, to);
-        const size = rng.int(1, 5);
-        for (let k = 0; k < size; k++) {
-          if (inBand(x, y)) {
-            const kd = kindAt(x, y);
-            if (kd === 'dirt' || kd === 'rock') grid[at(x, y)] = oI;
-          }
-          const [dx, dy] = rng.pick([[1, 0], [-1, 0], [0, 1], [0, -1], [1, 0], [-1, 0]]);
-          x += dx; y += dy;
-        }
-      }
     }
     // lakes of lava-kind tiles (lava, acid): flat pools with a rock rim below
     const lakes = [];
@@ -222,7 +232,53 @@ export function buildWorld(planetIndex, seed, opts = {}) {
       if (kd !== 'dirt' && kd !== 'ore') grid[at(x, S + g)] = dirtOf(firstBand);
     }
   }
-  if (firstOres.length) for (let n = 0; n < 3; n++) grid[at(startX + rng.int(-2, 2), S + rng.int(1, 4))] = firstOres[0];
+
+  // 5b. carve the dug map: every ground cell ever dug on this planet is open (no ore regrows there)
+  const dug = opts.dug;
+  if (dug && dug.length) {
+    for (let g = 0; g < depth; g++) for (let x = 0; x < cols; x++) {
+      const bit = g * cols + x;
+      if ((bit >> 3) < dug.length && (dug[bit >> 3] & (1 << (bit & 7)))) grid[at(x, S + g)] = EMPTY;
+    }
+  }
+
+  // 5c. what regrows each dive, only in undug ground (dive seed): gas, fuel, crates, pickup tiles, ore veins
+  rng = makeRng(hashSeed(opts.diveSeed ?? seed, planetIndex + 101));
+  for (const band of planet.bands) {
+    const { cells, inBand, scatter, extras, from, to } = bandCtx(band);
+    if (cells <= 0) continue;
+    scatter(gasI, band.gas, 1);
+    scatter(fuelI, band.fuel, 1);
+    scatter(crateI, band.crate, 1);
+    for (const [id, p] of extras) {
+      const ti = idxOf(id);
+      if (ti < 0 || TERRAIN_KINDS.has(KIND[ti]) || KIND[ti] === 'lava') continue;
+      scatter(ti, p, 1);
+    }
+    // ore veins: random-walk clusters of 1..5 (avg 3) that replace dirt or rock
+    for (const [id, p] of pairs(band.ores)) {
+      const oI = idxOf(id);
+      if (oI < 0 || !(p > 0)) continue;
+      const veins = Math.max(0, Math.round((p * cells) / 3 + rng.next() - 0.5));
+      for (let v = 0; v < veins; v++) {
+        let [x, y] = randCell(from, to);
+        const size = rng.int(1, 5);
+        for (let k = 0; k < size; k++) {
+          if (inBand(x, y)) {
+            const kd = kindAt(x, y);
+            if (kd === 'dirt' || kd === 'rock') grid[at(x, y)] = oI;
+          }
+          const [dx, dy] = rng.pick([[1, 0], [-1, 0], [0, 1], [0, -1], [1, 0], [-1, 0]]);
+          x += dx; y += dy;
+        }
+      }
+    }
+  }
+  // the starting shaft gets a few easy ores so the first seconds pay (in undug cells only)
+  if (firstOres.length) for (let n = 0; n < 3; n++) {
+    const x = startX + rng.int(-2, 2), y = S + rng.int(1, 4);
+    if (kindAt(x, y) === 'dirt') grid[at(x, y)] = firstOres[0];
+  }
 
   // 6. artifacts (one per unfound id, in its band) and fossils (unfound ones, ~60% per dive)
   const placeSpecial = (tileI, id, gFrom, gTo) => {
@@ -364,6 +420,7 @@ const newMeta = () => ({
   won: false, wonAtDives: 0, endless: 0,
   lastSeen: 0,
   dug: PLANETS.map(() => ''),   // per planet: base64 bitset of ground cells ever dug (see encodeDug)
+  worldSeed: PLANETS.map(() => 0), // per planet: the persistent world's terrain seed (0 = made at the first dive there)
 });
 
 // Fills missing fields and grows per-planet arrays (old saves, content changes).
@@ -385,6 +442,7 @@ function fitMeta(m) {
   out.bestDepth = out.bestDepth.map((v, i) => Math.min(Number.isFinite(+v) ? Math.max(0, +v) : 0, coreDepth(i)));
   for (const k of ['credits', 'shards']) out[k] = Number.isFinite(+out[k]) ? Math.max(0, +out[k]) : 0;
   out.dug = PLANETS.map((_, i) => (Array.isArray(m.dug) && typeof m.dug[i] === 'string' ? m.dug[i] : ''));
+  out.worldSeed = PLANETS.map((_, i) => (Array.isArray(m.worldSeed) && Number.isFinite(+m.worldSeed[i]) ? (+m.worldSeed[i] >>> 0) : 0));
   return out;
 }
 
@@ -484,6 +542,17 @@ export class Game {
     this._dug.dirty = true;
     this.dugVer = (this.dugVer || 0) + 1;
   }
+  _unmarkDug(x, y) {
+    const d = this.dive;
+    if (!d || y < S_ROWS() || x < 0 || x >= d.cols || y >= d.rows) return;
+    const i = (y - S_ROWS()) * d.cols + x;
+    const bits = this.dugMap(d.planet);
+    if (d.dugNow) d.dugNow[i] = 0;
+    if ((i >> 3) >= bits.length || !(bits[i >> 3] & (1 << (i & 7)))) return;
+    bits[i >> 3] &= ~(1 << (i & 7));
+    this._dug.dirty = true;
+    this.dugVer = (this.dugVer || 0) + 1;
+  }
   _flushDug() {
     const c = this._dug;
     if (!c || !c.dirty) return;
@@ -497,8 +566,9 @@ export class Game {
 
   // ------------------------------------------------------------ stats
   // BASE_STATS + upgrades + perks + found artifacts (data.js computeStats), with integer stats floored.
-  stats() {
-    const s = computeStats(this.meta.upgrades, this.meta.perks, this.meta.artifacts);
+  stats() { return this._statsOf(this.meta.upgrades, this.meta.perks, this.meta.artifacts); }
+  _statsOf(upgrades, perks, artifacts) {
+    const s = computeStats(upgrades, perks, artifacts);
     for (const k of INT_STATS) if (k in s) s[k] = Math.floor(s[k] + 1e-9);
     s.moveTime = Math.max(0.04, s.moveTime);
     s.drillPower = Math.max(0.05, s.drillPower);
@@ -555,9 +625,66 @@ export class Game {
 
   // ------------------------------------------------------------ drones
   // Credits per second right now: drones x droneRate x best depth (m) on this planet x planet scale.
-  droneRate(s = this.dive?.stats || this.stats()) {
+  droneRate(s = this.dive?.stats || this.stats()) { return this._droneRateOf(s.drones, s.droneRate); }
+  // What the drones would earn per second with `extraDrones` more (pure; the shop shows "+X/s" with it).
+  droneRateIf(extraDrones = 1, s = this.stats()) { return this._droneRateOf(s.drones + extraDrones, s.droneRate); }
+  _droneRateOf(drones, rate) {
     const best = this.meta.bestDepth[this.meta.planet] || 0;
-    return s.drones * s.droneRate * best * (this.planet().scale ?? 1);
+    const p = this.planet();
+    return Math.max(0, drones) * rate * best * (p.droneScale ?? p.scale ?? 1);
+  }
+
+  // ------------------------------------------------------------ previews (shop tooltips)
+  // upgradePreview(id) / perkPreview(id) -> { id, stat, level, max, now, next, delta, text, lines }
+  // now/next are the effective stats() values before and after one more level (next null at max), so the
+  // tooltip numbers are exactly what the next dive uses. text is one line; lines adds context (fuel burn,
+  // drone $/s). Fuel numbers include this planet's drain.
+  upgradePreview(id) {
+    const u = this.upgradeDef(id);
+    if (!u) return null;
+    const lvl = this.upgradeLevel(id);
+    const next = lvl < (u.max ?? 1) ? { ...this.meta.upgrades, [id]: lvl + 1 } : null;
+    return this._preview(u, lvl, next && this._statsOf(next, this.meta.perks, this.meta.artifacts));
+  }
+  perkPreview(id) {
+    const p = PERKS.find((x) => x.id === id);
+    if (!p) return null;
+    const lvl = this.perkLevel(id);
+    const next = lvl < (p.max ?? 1) ? { ...this.meta.perks, [id]: lvl + 1 } : null;
+    return this._preview(p, lvl, next && this._statsOf(this.meta.upgrades, next, this.meta.artifacts));
+  }
+  _preview(def, lvl, nextS) {
+    const S0 = this.stats(), stat = def.stat;
+    const info = STAT_INFO[stat] || { label: stat, fmt: 'n' };
+    const now = S0[stat], next = nextS ? nextS[stat] : null;
+    const show = (v) => fmtStat(info, v);
+    const rel = next != null && now ? next / now - 1 : 0;
+    const relTxt = (info.fmt === 'x' || stat === 'fuelMax' || stat === 'hullMax' || stat === 'cargoMax') && Math.abs(rel) > 1e-9
+      ? ` (${rel > 0 ? '+' : ''}${Math.round(rel * 100)}%)` : '';
+    let text = next == null ? `${info.label} ${show(now)} (maxed)` : `${info.label} ${show(now)} \u2192 ${show(next)}${relTxt}`;
+    const lines = [];
+    const drain = PLANETS[this.meta.planet].drain ?? 1;
+    const fuelLine = (st) => {
+      const idle = st.fuelDrain * drain, dr = (st.fuelDrain + st.drillFuel) * drain;
+      return { idle, dr, secsDrill: st.fuelMax / dr, secsIdle: st.fuelMax / idle };
+    };
+    if (['fuelMax', 'fuelDrain', 'drillFuel'].includes(stat)) {
+      const a = fuelLine(S0), b = nextS ? fuelLine(nextS) : null;
+      const r = (v) => Math.round(v);
+      lines.push(`Burns ${a.idle.toFixed(2)}/s, ${a.dr.toFixed(2)}/s while drilling${b && (b.idle !== a.idle || b.dr !== a.dr) ? ` \u2192 ${b.idle.toFixed(2)}/s, ${b.dr.toFixed(2)}/s` : ''}.`);
+      lines.push(`A full tank lasts ${r(a.secsDrill)}-${r(a.secsIdle)} s${b ? ` \u2192 ${r(b.secsDrill)}-${r(b.secsIdle)} s` : ''} (all drilling - no drilling).`);
+      if (stat !== 'fuelMax') text = b ? `Full tank lasts ${r(a.secsDrill)} \u2192 ${r(b.secsDrill)} s of drilling` : `${info.label} ${show(now)} (maxed)`;
+    }
+    if (stat === 'drones' || stat === 'droneRate') {
+      const a = this.droneRate(S0), b = nextS ? this.droneRate(nextS) : null;
+      const best = this.meta.bestDepth[this.meta.planet] || 0;
+      const money = (v) => `$${v < 10 ? v.toFixed(2) : Math.round(v)}/s`;
+      text = b != null ? `Drone income ${money(a)} \u2192 ${money(b)} (+${money(b - a)})` : `Drone income ${money(a)} (maxed)`;
+      lines.push(best > 0 ? `Pays from your best depth here (${best} m): go deeper and every drone earns more.` : 'Earns from your best depth on this planet: dive first.');
+    }
+    if (stat === 'fuelLoss') lines.push('Running the tank dry winches you up and drops this share of the cargo, the cheapest first. Surfacing (E) keeps it all.');
+    if (stat === 'drillTier') lines.push(`Tier ${Math.round(next ?? now)} cuts ${TILE_IDS.filter((id) => TILES[id].kind === 'bedrock' && (TILES[id].tier ?? 2) <= (next ?? now)).map((id) => TILES[id].name).join(', ') || 'nothing new'}.`);
+    return { id: def.id, stat, level: lvl, max: def.max ?? 1, now, next, delta: next == null ? 0 : next - now, rel, text, lines };
   }
   idleCapSeconds(s = this.stats()) { return (s.idleCap ?? WORLD.idleCapHours ?? 2) * 3600; }
   // Offline income since meta.lastSeen, capped (2 h + Uplink Mast). Pays it and moves lastSeen to now.
@@ -586,13 +713,21 @@ export class Game {
     const drain = PLANETS[p].drain ?? 1;
     s.fuelDrain *= drain; s.drillFuel *= drain;
     const seed = hashSeed(this.seed, m.totalDives + 1);
-    const w = buildWorld(p, seed, { coreHp: m.coreHp[p], coreMax: m.coreMax[p], skipArtifacts: m.artifacts, skipFossils: m.fossils });
+    // The planet's world is persistent: a fixed terrain seed per planet (made on the first dive there,
+    // also for old saves) with the dug map carved in. Only ores, pickups, hazards and critters regrow.
+    if (!m.worldSeed[p]) m.worldSeed[p] = hashSeed(this.seed, 9001 + p * 31 + (m.endless || 0) * 7919);
+    const w = buildWorld(p, m.worldSeed[p], {
+      coreHp: m.coreHp[p], coreMax: m.coreMax[p], skipArtifacts: m.artifacts, skipFossils: m.fossils,
+      diveSeed: seed, dug: this.dugMap(p),
+    });
     const y0 = S_ROWS() - 1;
     const planet = PLANETS[p];
     this.dive = {
       ...w,
       rng: makeRng(hashSeed(seed, 77)),
-      pod: { x: w.startX, y: y0, fx: w.startX, fy: y0, dir: 'down', drilling: null, falling: false, move: null },
+      pod: { x: w.startX, y: y0, fx: w.startX, fy: y0, dir: 'down', drilling: null, falling: false, move: null, blocked: null },
+      diveSeed: seed,
+      lastHurt: null,                    // source of the last hull damage (lastHaul.wreckCause on a wreck)
       fuel: s.fuelMax, fuelMax: s.fuelMax, hull: s.hullMax, hullMax: s.hullMax,
       cargo: {}, cargoCount: 0, cargoMax: s.cargoMax,
       bombs: s.bombs, time: 0, depth: 0, maxDepth: 0,
@@ -761,17 +896,17 @@ export class Game {
       const tx = pod.x + dx, ty = pod.y + dy;
       if (this.inb(tx, ty)) {
         if (this.critterAt(tx, ty) || d.grid[this.idx(tx, ty)] === EMPTY) hold = true;
-        else if (inp !== 'up' && this.drillable(tx, ty)) hold = true;
+        else if (this.drillable(tx, ty)) hold = true;
       }
     }
     if (below && !hold) {
       if (!pod.falling) { pod.falling = true; this.emit('fall', { x: pod.x, y: pod.y }); }
-      pod.drilling = null;
+      pod.drilling = null; pod.blocked = null;
       this.moveTo(pod.x, pod.y + 1, 'down', s.moveTime / 2, false);
       return;
     }
     if (pod.falling) { pod.falling = false; this.emit('land', { x: pod.x, y: pod.y }); }
-    if (!inp) { pod.drilling = null; d._blocked = -1; return; }
+    if (!inp) { pod.drilling = null; pod.blocked = null; d._blocked = -1; return; }
     const [dx, dy] = DIRS[inp];
     const tx = pod.x + dx, ty = pod.y + dy;
     pod.dir = inp;
@@ -779,15 +914,16 @@ export class Game {
     if (!this.inb(tx, ty)) return this.block(tx, ty, null);
     const ti = this.idx(tx, ty);
     const crit = this.critterAt(tx, ty);
-    if (crit) { d._blocked = -1; this.attackCritter(crit, dt); return; }
+    if (crit) { d._blocked = -1; pod.blocked = null; this.attackCritter(crit, dt); return; }
     const tid = TILE_IDS[d.grid[ti]];
     const tile = TILES[tid];
-    if (tile.kind === 'empty') { d._blocked = -1; pod.drilling = null; this.moveTo(tx, ty, inp, s.moveTime, true); return; }
-    if (inp === 'up' || !this.drillable(tx, ty)) return this.block(tx, ty, tid);
-    d._blocked = -1;
+    if (tile.kind === 'empty') { d._blocked = -1; pod.blocked = null; pod.drilling = null; this.moveTo(tx, ty, inp, s.moveTime, true); return; }
+    if (!this.drillable(tx, ty)) return this.block(tx, ty, tid);
+    d._blocked = -1; pod.blocked = null;
     if (tile.kind === 'core') { this.drillCore(tx, ty, dt); return; }
     if (!pod.drilling || pod.drilling.critter || pod.drilling.core) {
-      const total = Math.max(0.03, (tile.hard ?? 1) / s.drillPower);
+      // drilling up (into the cell above) is slower: WORLD.upDrill x the normal drill time
+      const total = Math.max(0.03, ((tile.hard ?? 1) / s.drillPower) * (inp === 'up' ? (WORLD.upDrill ?? 1.5) : 1));
       pod.drilling = { x: tx, y: ty, t: (1 - d.hp[ti]) * total, total, tile: tid };
       this.emit('drill-start', { x: tx, y: ty, tile: tid });
     }
@@ -803,14 +939,36 @@ export class Game {
     }
   }
 
-  // 'blocked' fires once per cell while the input keeps pushing into it.
+  // Pushing into something the drill cannot cut: no drilling, no drilling fuel, no progress.
+  // 'blocked' fires once per contact (again only after the input lets go or turns elsewhere), and
+  // pod.blocked holds the same info while the pod keeps pushing (null otherwise).
   block(x, y, tile) {
     const d = this.dive;
     const key = this.inb(x, y) ? this.idx(x, y) : -2 - (x + 1) - (y + 1) * 1000;
     d.pod.drilling = null;
+    const info = this.blockInfo(x, y, tile);
+    d.pod.blocked = info;
     if (d._blocked === key) return;
     d._blocked = key;
-    this.emit('blocked', { x, y, tile });
+    this.emit('blocked', info);
+  }
+  // Why (x, y) cannot be drilled: { x, y, tile, reason, need, bomb }.
+  //  reason 'tier' (bedrock above drillTier; need = the upgrade name that cuts it, e.g. 'Diamond Bit'),
+  //  'lava' (lava or acid: never drillable), 'floor' (the world floor around the core), 'edge' (map edge).
+  //  bomb = true when a bomb would clear it.
+  blockInfo(x, y, tile = this.tileAt(x, y)) {
+    const d = this.dive, s = d.stats;
+    const t = tile ? TILES[tile] : null;
+    let reason = 'edge', need = null, bomb = false;
+    if (this.inb(x, y) && this.isFloor(x, y)) reason = 'floor';
+    else if (t && t.kind === 'lava') reason = 'lava';
+    else if (t && t.kind === 'bedrock') {
+      reason = 'tier';
+      const tier = t.tier ?? 2;
+      need = tierUpgradeName(tier);
+      bomb = (s.drillTier + 1 + (s.bombTier || 0)) >= tier;
+    }
+    return { x, y, tile: tile ?? null, reason, need, bomb };
   }
 
   moveTo(x, y, dir, time, emitMove) {
@@ -900,7 +1058,7 @@ export class Game {
       if (k === 'gas') chain.push([nx, ny]);
       else if (k === 'dirt' && d.rng.next() < 0.55) this.digCell(nx, ny, false);
     }
-    if (dmg > 0) this.hurt(dmg, 'gas');
+    if (dmg > 0) this.hurt(dmg, TILE_IDS.find((id) => TILES[id] === tile) || 'gas', { x, y });
     for (const [cx, cy] of chain) {
       if (d.over) return;
       const ci = this.idx(cx, cy);
@@ -912,10 +1070,13 @@ export class Game {
     }
   }
 
+  // Hull damage with a cause. source: a tile id ('gas', 'spore'), 'critter:<type>' (e.g. 'critter:burrower'),
+  // and for heat 'lava' / 'acid' (heat ticks emit 'heat' {dmg, source}, not 'hurt'). Kept in dive.lastHurt.
   hurt(dmg, source, extra = {}) {
     const d = this.dive;
     if (!d || d.over || !(dmg > 0)) return;
     d.hull = Math.max(0, d.hull - dmg);
+    d.lastHurt = source;
     this.emit('hurt', { dmg, source, ...extra });
     this.checkHull();
   }
@@ -928,24 +1089,28 @@ export class Game {
   // Lava and acid burn while the pod is next to them (diagonals at half heat). Emits 'heat' every 0.25 s.
   stepHeat(dt) {
     const d = this.dive, s = d.stats, { x, y } = d.pod;
-    let heat = 0;
+    let heat = 0, src = d._heatSrc || 'lava';
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
       if ((!dx && !dy) || !this.inb(x + dx, y + dy)) continue;
-      const t = tileOf(d.grid[this.idx(x + dx, y + dy)]);
-      if (t.heat) heat = Math.max(heat, (dx && dy) ? t.heat * 0.5 : t.heat);
+      const gi = d.grid[this.idx(x + dx, y + dy)];
+      const t = tileOf(gi);
+      const h = t.heat ? ((dx && dy) ? t.heat * 0.5 : t.heat) : 0;
+      if (h > heat) { heat = h; src = TILE_IDS[gi]; }
     }
     if (heat <= 0) {
-      if (d._heatAcc > 0) this.emit('heat', { dmg: Math.round(d._heatAcc * 10) / 10 });
+      if (d._heatAcc > 0) this.emit('heat', { dmg: Math.round(d._heatAcc * 10) / 10, source: src });
       d._heatT = 0; d._heatAcc = 0;
       return;
     }
     const dmg = heat * d.danger * (1 - s.heatShield) * dt;
     if (dmg <= 0) return;
     d.hull = Math.max(0, d.hull - dmg);
+    d._heatSrc = src;
+    d.lastHurt = src;
     d._heatAcc += dmg;
     d._heatT += dt;
     if (d._heatT >= 0.25 || d.hull <= 0) {
-      this.emit('heat', { dmg: Math.round(d._heatAcc * 10) / 10 });
+      this.emit('heat', { dmg: Math.round(d._heatAcc * 10) / 10, source: src });
       d._heatAcc = 0; d._heatT = 0;
     }
     this.checkHull();
@@ -966,6 +1131,7 @@ export class Game {
       d.grid[t.i] = t.tile;
       d.hp[t.i] = 1;
       d.thaw.splice(k, 1);
+      this._unmarkDug(x, y); // the world is solid there again: keep the dug map true to the grid
       this.emit('refreeze', { x, y, tile: TILE_IDS[t.tile] });
     }
   }
@@ -1077,7 +1243,7 @@ export class Game {
         c.hitCd = def.hitCooldown ?? 1;
         if (c.x !== pod.x) c.dir = c.x < pod.x ? 'right' : 'left';
         const dmg = Math.round((def.dmg ?? 8) * d.danger * (1 - s.armor) * 10) / 10;
-        this.hurt(dmg, 'critter', { id: c.id, critter: c.type, x: c.x, y: c.y });
+        this.hurt(dmg, `critter:${c.type}`, { id: c.id, critter: c.type, x: c.x, y: c.y });
         if (d.over) return;
       }
     }
@@ -1126,16 +1292,18 @@ export class Game {
     d.over = true;
     d.reason = reason;
     d.pod.drilling = null;
-    if (reason === 'wreck') {
-      // lose (1 - wreckKeep) of the pieces, rounded up: a fair share of each ore, the rest from the cheapest
-      let toLose = Math.ceil(d.cargoCount * (1 - (s.wreckKeep ?? 0.5)) - 1e-9);
+    if (reason === 'wreck' || reason === 'fuel') {
+      // wreck: lose (1 - wreckKeep) of the pieces, rounded up: a fair share of each ore, the rest from the cheapest.
+      // fuel (emergency winch): lose fuelLoss of the pieces, rounded up, the cheapest first (the most valuable last).
+      const wreck = reason === 'wreck';
+      let toLose = Math.ceil(d.cargoCount * (wreck ? 1 - (s.wreckKeep ?? 0.5) : (s.fuelLoss ?? 0)) - 1e-9);
       const ids = Object.keys(d.cargo).sort((a, b) => (TILES[a].value ?? 0) - (TILES[b].value ?? 0));
       const frac = d.cargoCount ? toLose / d.cargoCount : 0;
       const lose = (id, n) => { if (n <= 0) return; d.lost[id] = (d.lost[id] || 0) + n; d.cargo[id] -= n; d.cargoCount -= n; toLose -= n; };
-      for (const id of ids) lose(id, Math.min(toLose, Math.floor(d.cargo[id] * frac)));
+      if (wreck) for (const id of ids) lose(id, Math.min(toLose, Math.floor(d.cargo[id] * frac)));
       for (const id of ids) lose(id, Math.min(toLose, d.cargo[id]));
       for (const id of ids) if (d.cargo[id] <= 0) delete d.cargo[id];
-      m.stats.wrecks += 1;
+      if (wreck) m.stats.wrecks += 1;
     }
     this.lastHaul = this._settle(d, reason);
     this._flushDug();
@@ -1175,6 +1343,10 @@ export class Game {
       reason, planet: p, ore, oreCredits,
       crateCredits: d.found.crates, fossilCredits: d.found.fossilCredits, bounty: d.bounty, total,
       lost: d.lost, depth: d.maxDepth, prevBest: d.prevBest, record,
+      lostCount: Object.values(d.lost || {}).reduce((a, n) => a + n, 0),
+      lostValue: Object.entries(d.lost || {}).reduce((a, [id, n]) => a + Math.round(n * (TILES[id]?.value ?? 0) * (s.oreMult ?? 1)), 0),
+      lostReason: Object.keys(d.lost || {}).length ? reason : null,
+      wreckCause: reason === 'wreck' ? (d.lastHurt || null) : null,
       artifacts: [...d.found.artifacts], fossils: [...d.found.fossils],
       coreDamage: Math.round(d.coreHit), cracked: reason === 'core', shards,
       coreHp: m.coreHp[p], coreMax: d.coreMax,
@@ -1194,7 +1366,7 @@ export class Game {
     if (!m.won && m.planet < n - 1) {
       m.planet += 1;
       m.dives = 0;
-      m.dug[m.planet] = ''; this._dug = null; this.lastDive = null;
+      m.dug[m.planet] = ''; m.worldSeed[m.planet] = 0; this._dug = null; this.lastDive = null;
       this.emit('launch', { planet: m.planet });
       return true;
     }
@@ -1208,7 +1380,7 @@ export class Game {
     m.coreHp[ep] = max;
     m.cracked[ep] = false;
     m.dives = 0;
-    m.dug[ep] = ''; this._dug = null; this.lastDive = null;
+    m.dug[ep] = ''; m.worldSeed[ep] = 0; this._dug = null; this.lastDive = null;
     if (first) this.emit('win', { dives: m.totalDives });
     else this.emit('launch', { planet: ep, endless: m.endless });
     return true;

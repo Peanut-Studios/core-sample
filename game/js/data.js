@@ -2,15 +2,16 @@
 // Every balance number lives in this file. Contract: docs/ARCHITECTURE.md.
 //
 // BALANCE MAP (targets the QA bot checks; tune here, nowhere else):
-//  - First dive: 60 s of fuel, 12 cargo, copper 5 / iron 8 => about 60 to 140 credits.
-//  - Early upgrades cost 20 to 40 and grow x1.45 to x1.55 per level: one or two buys per dive.
-//  - Ferrum core (240 HP) at drill power ~2 takes a few dives once you can reach it: cracked in ~10-14 dives.
-//  - Each planet pays about x6-x8 the last, cores 3.3k / 23k / 60k HP. Gates: drill tier 2/3/4 bedrock shelves.
-//  - Dives stay 1 to 3 minutes: later planets burn fuel faster (PLANETS[].drain 1.45 / 1.7) so a maxed tank does
-//    not stretch Pyre dives to 4 minutes.
-//  - The big lines (Drill Bit, Harmonic Drill, Core Breaker, Ore Broker, Heat Shield) grow x1.75 to x2 per level,
-//    so their top levels cost Pyre money (0.5M to 1M): the shop maxes out around the final crack, not before.
-//  - Whole game (bot, 20 seeds): ~75-85 dives (Ferrum ~12, Glacies ~17, Verdance ~22, Pyre ~27).
+//  - Worlds are persistent (meta.worldSeed + the dug map): you dig each cell once, old shafts stay open, ore
+//    regrows only in undug ground. So the first descent is the work: Ferrum dirt gets much harder with depth
+//    (0.6 / 1.6 / 3.0 / 5.5) and the core is first reached around dive 5-7, then cracks in 2-4 visits (300 HP).
+//  - First dive: 50 fuel, 12 cargo, about 60 to 160 credits. A dry tank drops 30% of the cargo (Reserve Winch).
+//  - Early upgrades cost 20 to 60 and grow x1.7 to x2 per level: one or two buys per dive. Speed lines compound
+//    ('pow'): Drill Bit is exactly +25% drill speed every level, Fuel Injector -10% burn every level.
+//  - First drone (150) pays back in ~1.5-3.5 minutes at the best depth you have when you can afford it.
+//  - Cores 300 / 3.3k / 35k / 110k HP. Gates: drill tier 2/3/4 bedrock shelves. Planets burn fuel faster
+//    (PLANETS[].drain 1.4 / 1.8 / 2.2) so a big tank keeps dives at 1 to 3 minutes.
+//  - Whole game (bot, 20 seeds): ~55-62 dives (Ferrum ~8, Glacies ~11, Verdance ~16, Pyre ~22), median dive ~105 s.
 
 export const WORLD = {
   cols: 24,
@@ -20,20 +21,23 @@ export const WORLD = {
   coreRows: 6, // rows of the core chamber below the last band
   metresPerRow: 2,
   idleCapHours: 2, // offline drone income cap (BASE_STATS.idleCap can raise it)
+  upDrill: 1.5,    // drilling up into a solid cell takes this many times the normal drill time
 };
 
 export const INKS = { paper: '#f2ead8', black: '#1d1a24' };
 
 // Base stats of the pod before any upgrade. Upgrades/perks/artifacts change these via { stat, per, mode }:
 //   mode 'add' => stat + per * level      mode 'mul' => stat * (1 + per * level)   (per < 0 shrinks a stat)
-// Apply every 'add' first, then every 'mul' (see computeStats below). Fractions (shields, filters) cap at 0.9.
+//   mode 'pow' => stat * (1 + per) ^ level  (compounding: "+25% per level" is exactly +25% on every level)
+// Apply every 'add' first, then every 'mul', then every 'pow' (see computeStats below). Fractions cap at 0.9.
 export const BASE_STATS = {
   drillPower: 1,     // drill time of a cell = tile.hard / drillPower (seconds)
   drillTier: 1,      // bedrock needs drillTier >= tile.tier
-  fuelMax: 60,       // seconds of fuel at fuelDrain 1
+  fuelMax: 50,       // fuel units in the tank (not seconds: idle burn is fuelDrain/s, drilling adds drillFuel/s)
   fuelDrain: 1,      // fuel per second, always
   drillFuel: 0.4,    // extra fuel per second while drilling
   reserveFuel: 0,    // once per dive, when fuel hits 0, refill this much instead of ending the dive
+  fuelLoss: 0.3,     // fraction of cargo pieces lost (rounded up, cheapest first) when the tank runs dry
   hullMax: 60,
   hullRegen: 0,      // hull points repaired per second during a dive
   cargoMax: 12,      // ore pieces
@@ -52,15 +56,48 @@ export const BASE_STATS = {
   oreMult: 1,        // ore sell value multiplier
   coreDmg: 1,        // multiplier on core damage
   drones: 0,         // number of drones
-  droneRate: 0.0005, // credits per second per drone per metre of best depth on the current planet (x PLANETS[].scale)
+  droneRate: 0.0105, // credits per second per drone per metre of best depth on the current planet (x PLANETS[].droneScale)
   idleCap: 2,        // hours of offline drone income kept
   bounty: 1,         // critter bounty multiplier
   fuelCellBonus: 1,  // fuel cell multiplier
   crateBonus: 1,     // supply crate credits multiplier
   fossilBonus: 1,    // fossil credits multiplier
 };
+// How upgradePreview (logic.js) names and prints each stat. fmt: 'x' multiplier, 'pct' fraction as %,
+// 'n' whole number, 'n1'/'n2' decimals, 'blast' bomb size, 'speed' cells per second from moveTime.
+export const STAT_INFO = {
+  drillPower: { label: 'Drill speed', fmt: 'x' },
+  drillTier: { label: 'Drill tier', fmt: 'n' },
+  coreDmg: { label: 'Core damage', fmt: 'x' },
+  fuelMax: { label: 'Tank', fmt: 'n', unit: ' fuel' },
+  fuelDrain: { label: 'Fuel burn', fmt: 'n2', unit: '/s' },
+  drillFuel: { label: 'Extra burn while drilling', fmt: 'n2', unit: '/s' },
+  fuelCellBonus: { label: 'Fuel per cell', fmt: 'x' },
+  reserveFuel: { label: 'Reserve fuel', fmt: 'n', unit: ' fuel' },
+  fuelLoss: { label: 'Cargo lost on a dry tank', fmt: 'pct' },
+  hullMax: { label: 'Hull', fmt: 'n' },
+  hullRegen: { label: 'Repair', fmt: 'n1', unit: ' hull/s' },
+  gasFilter: { label: 'Gas damage blocked', fmt: 'pct' },
+  armor: { label: 'Critter damage blocked', fmt: 'pct' },
+  heatShield: { label: 'Heat blocked', fmt: 'pct' },
+  cargoMax: { label: 'Cargo', fmt: 'n', unit: ' slots' },
+  wreckKeep: { label: 'Cargo kept on a wreck', fmt: 'pct' },
+  radar: { label: 'Radar', fmt: 'n', unit: ' cells' },
+  oreSense: { label: 'Ore scan past radar', fmt: 'n', unit: ' cells' },
+  artifactSense: { label: 'Relic sense', fmt: 'n', unit: ' cells' },
+  bombs: { label: 'Bombs per dive', fmt: 'n' },
+  bombRadius: { label: 'Blast', fmt: 'blast' },
+  moveTime: { label: 'Tunnel speed', fmt: 'speed' },
+  drones: { label: 'Drones', fmt: 'n' },
+  droneRate: { label: 'Drone pay', fmt: 'x' },
+  idleCap: { label: 'Offline cap', fmt: 'n', unit: ' h' },
+  oreMult: { label: 'Ore price', fmt: 'x' },
+  crateBonus: { label: 'Crate pay', fmt: 'x' },
+  bounty: { label: 'Critter bounty', fmt: 'x' },
+  fossilBonus: { label: 'Fossil pay', fmt: 'x' },
+};
 // Stats that are fractions and must stay in 0..FRACTION_CAP after all bonuses.
-export const FRACTION_STATS = ['heatShield', 'gasFilter', 'armor', 'wreckKeep'];
+export const FRACTION_STATS = ['heatShield', 'gasFilter', 'armor', 'wreckKeep', 'fuelLoss'];
 export const FRACTION_CAP = 0.9;
 
 // ---------------------------------------------------------------------------------------------
@@ -73,10 +110,10 @@ export const FRACTION_CAP = 0.9;
 export const TILES = {
   empty: { kind: 'empty' },
   // Ferrum dirt (soft)
-  'dirt-ferrum-1': { kind: 'dirt', name: 'Rust Soil', hard: 0.35, ink: 'a', shade: 0.18 },
-  'dirt-ferrum-2': { kind: 'dirt', name: 'Iron Clay', hard: 0.5, ink: 'a', shade: 0.32 },
-  'dirt-ferrum-3': { kind: 'dirt', name: 'Red Shale', hard: 0.7, ink: 'b', shade: 0.25 },
-  'dirt-ferrum-4': { kind: 'dirt', name: 'Magnetite Bed', hard: 0.9, ink: 'b', shade: 0.4 },
+  'dirt-ferrum-1': { kind: 'dirt', name: 'Rust Soil', hard: 0.6, ink: 'a', shade: 0.18 },
+  'dirt-ferrum-2': { kind: 'dirt', name: 'Iron Clay', hard: 1.6, ink: 'a', shade: 0.32 },
+  'dirt-ferrum-3': { kind: 'dirt', name: 'Red Shale', hard: 3.0, ink: 'b', shade: 0.25 },
+  'dirt-ferrum-4': { kind: 'dirt', name: 'Magnetite Bed', hard: 5.5, ink: 'b', shade: 0.4 },
   // Glacies dirt
   'dirt-glacies-1': { kind: 'dirt', name: 'Rime Dust', hard: 1.0, ink: 'a', shade: 0.15 },
   'dirt-glacies-2': { kind: 'dirt', name: 'Packed Firn', hard: 1.3, ink: 'a', shade: 0.3 },
@@ -92,8 +129,8 @@ export const TILES = {
   'dirt-pyre-2': { kind: 'dirt', name: 'Scoria', hard: 4.2, ink: 'a', shade: 0.34 },
   'dirt-pyre-3': { kind: 'dirt', name: 'Basalt Flow', hard: 5.0, ink: 'b', shade: 0.28 },
   'dirt-pyre-4': { kind: 'dirt', name: 'Mantle Glass', hard: 6.0, ink: 'b', shade: 0.45 },
-  // Hard rock: slow but always drillable (one per planet, about 2.5x that planet's dirt)
-  rock: { kind: 'rock', name: 'Hard Rock', hard: 1.8, icon: 'rock' },
+  // Hard rock: slow but always drillable (one per planet, about 2.5x that planet's dirt). Bedrock is NOT rock.
+  rock: { kind: 'rock', name: 'Hard Rock', hard: 7, icon: 'rock' },
   'rock-glacies': { kind: 'rock', name: 'Pressure Ice', hard: 3.8, icon: 'rock' },
   'rock-verdance': { kind: 'rock', name: 'Petrified Trunk', hard: 6.5, icon: 'rock' },
   'rock-pyre': { kind: 'rock', name: 'Slag Boulder', hard: 12, icon: 'rock' },
@@ -146,7 +183,8 @@ export const ORES = TILE_IDS.filter((id) => TILES[id].kind === 'ore').sort((a, b
 //  shelf      { at, rows, tile, gaps }: a full-width bedrock shelf at ground row `at`, `rows` thick, with `gaps`
 //             open cells per row (0 = sealed: you need gateTier to pass, or nothing below it is reachable).
 //             null = none. This is what makes the Drill-branch tier upgrades the planet gates.
-//  scale      income scale of the planet (about x4.5 per world): multiplies drone income [1]. Ores, crates,
+//  droneScale multiplies drone income on this planet [scale].
+//  scale      income scale of the planet (about x4.5 per world): drone income uses droneScale when set [1]. Ores, crates,
 //             fossils and critter bounties carry their planet's scale in their own numbers (each world has its own).
 //             Drone scale grows slower than ore (x3 per world) because drone count and chips multiply it too.
 //  drain      multiplies fuel burn (base drain and drilling) during dives on this planet [1]: deeper worlds
@@ -166,7 +204,7 @@ export const PLANETS = [
     id: 'ferrum', name: 'Ferrum', blurb: 'A rust-red rock with an iron heart.',
     intro: 'Ferrum. Soft crust, honest ore, and a heart of iron. Mind the gas.',
     inks: { a: '#ff48b0', b: '#0078bf', paper: '#f6eadb', dark: '#1d1a24' }, // Fluorescent Pink + Blue
-    depth: 120, scale: 1, danger: 1, gateTier: 1, needTier: 1, shelf: null,
+    depth: 120, scale: 1, droneScale: 1, danger: 1, gateTier: 1, needTier: 1, shelf: null,
     bands: [
       { name: 'Rust Crust', from: 0, to: 30, dirt: 'dirt-ferrum-1', rock: 0.05, bedrock: 0, gas: 0.006, lava: 0, fuel: 0.006, crate: 0.005,
         ores: [['copper', 0.07], ['iron', 0.018]], critters: [], fossils: ['rustshell'] },
@@ -177,7 +215,7 @@ export const PLANETS = [
       { name: 'Magnetite Bed', from: 90, to: 120, dirt: 'dirt-ferrum-4', rock: 0.12, bedrock: 0.035, gas: 0.02, lava: 0, fuel: 0.008, crate: 0.004,
         ores: [['quartz', 0.035], ['silver', 0.03]], critters: [['burrower', 1]], critterCount: 2, fossils: [] },
     ],
-    core: { hp: 240, w: 6, h: 3, shards: 3 },
+    core: { hp: 300, w: 6, h: 3, shards: 3 },
     artifacts: ['tuning-fork', 'surveyor-lens', 'rust-idol', 'iron-heart'],
     ambient: { root: 55, mode: 'minor', wave: 'triangle', drift: 0.08 }, // A1, warm and slow
   },
@@ -185,7 +223,7 @@ export const PLANETS = [
     id: 'glacies', name: 'Glacies', blurb: 'An ice moon that refreezes behind you.',
     intro: 'Glacies. The ice heals itself and the mites hear everything. The shelf at 76 m needs a Diamond Bit.',
     inks: { a: '#00838a', b: '#765ba7', paper: '#eef0ea', dark: '#1b2030' }, // Teal + Violet
-    depth: 150, scale: 3, danger: 1.8, gateTier: 2, needTier: 2,
+    depth: 150, scale: 3, droneScale: 2, danger: 1.8, drain: 1.4, gateTier: 2, needTier: 2,
     shelf: { at: 38, rows: 2, tile: 'bedrock', gaps: 1 },
     bands: [
       { name: 'Rime Shelf', from: 0, to: 38, dirt: 'dirt-glacies-1', rockTile: 'rock-glacies', bedrockTile: 'bedrock', rock: 0.06, bedrock: 0.01, gas: 0.01, lava: 0, fuel: 0.006, crate: 0,
@@ -209,7 +247,7 @@ export const PLANETS = [
     id: 'verdance', name: 'Verdance', blurb: 'A fungal jungle world that breathes spores.',
     intro: 'Verdance. Everything down here is alive and most of it is hungry. The shelf at 90 m needs a Plasma Bit.',
     inks: { a: '#00a95c', b: '#ff6c2f', paper: '#f2eed8', dark: '#1a2420' }, // Green + Orange
-    depth: 180, scale: 9, danger: 3.2, drain: 1.45, gateTier: 3, needTier: 3,
+    depth: 180, scale: 9, droneScale: 3, danger: 3.2, drain: 1.8, gateTier: 3, needTier: 3,
     shelf: { at: 45, rows: 2, tile: 'bedrock-3', gaps: 1 },
     bands: [
       { name: 'Canopy Rot', from: 0, to: 45, dirt: 'dirt-verdance-1', rockTile: 'rock-verdance', bedrockTile: 'bedrock-3', rock: 0.06, bedrock: 0.012, gas: 0.008, lava: 0, fuel: 0.0045, crate: 0,
@@ -225,7 +263,7 @@ export const PLANETS = [
         tiles: [['spore', 0.025], ['acid', 0.014], ['crate-verdance', 0.004]],
         ores: [['emerald', 0.035], ['gold', 0.03]], critters: [['crawler', 4], ['burrower', 3]], critterCount: 6, fossils: [] },
     ],
-    core: { hp: 23000, w: 8, h: 4, shards: 5 },
+    core: { hp: 35000, w: 8, h: 4, shards: 5 },
     artifacts: ['spore-chalice', 'green-tablet', 'drone-queen', 'bark-mask'],
     ambient: { root: 49, mode: 'dorian', wave: 'triangle', drift: 0.12 }, // G1, humid and wobbly
   },
@@ -233,7 +271,7 @@ export const PLANETS = [
     id: 'pyre', name: 'Pyre', blurb: 'A molten world where the rock still glows.',
     intro: 'Pyre. The last core. Lava on every side and eels that swim in it. The shelf at 104 m needs a Core Bit.',
     inks: { a: '#f15060', b: '#ffe800', paper: '#f7e8d2', dark: '#2a1618' }, // Bright Red + Yellow
-    depth: 210, scale: 30, danger: 5, drain: 1.7, gateTier: 4, needTier: 4,
+    depth: 210, scale: 30, droneScale: 5, danger: 5, drain: 2.2, gateTier: 4, needTier: 4,
     shelf: { at: 52, rows: 2, tile: 'bedrock-4', gaps: 1 },
     bands: [
       { name: 'Ash Fields', from: 0, to: 52, dirt: 'dirt-pyre-1', rockTile: 'rock-pyre', bedrockTile: 'bedrock-4', rock: 0.06, bedrock: 0.012, gas: 0.012, lava: 0.012, fuel: 0.0045, crate: 0,
@@ -249,7 +287,7 @@ export const PLANETS = [
         tiles: [['crate-pyre', 0.004]],
         ores: [['magmapearl', 0.035], ['voidopal', 0.03]], critters: [['fireworm', 1]], critterCount: 6, fossils: [] },
     ],
-    core: { hp: 60000, w: 10, h: 4, shards: 6 },
+    core: { hp: 110000, w: 10, h: 4, shards: 6 },
     artifacts: ['ember-crown', 'slag-saint', 'sun-engine', 'last-map'],
     ambient: { root: 41.2, mode: 'phrygian', wave: 'sawtooth', drift: 0.18 }, // E1, low rumble
   },
@@ -277,19 +315,21 @@ const U = (id, branch, pos, name, icon, desc, stat, per, mode, max, base, growth
   ({ id, branch, name, icon, desc, max, cost: { base, growth }, requires, stat, per, mode, pos, ...extra });
 
 export const UPGRADES = [
-  // DRILL (col 0): speed, then the tier gates, then core damage and the late speed line.
-  U('drill-power', 'drill', [0, 0], 'Drill Bit', 'drill', 'Drill 25% faster per level.', 'drillPower', 0.25, 'mul', 20, 25, 1.75),
-  U('diamond-bit', 'drill', [0, 1], 'Diamond Bit', 'diamond-hard', 'Drill tier 2: cuts Bedrock. Needed to pass the Glacies shelf.', 'drillTier', 1, 'add', 1, 900, 1, ['drill-power'], { unlockPlanet: 1 }),
-  U('core-breaker', 'drill', [0, 2], 'Core Breaker', 'hammer-drop', '+25% damage to planet cores per level.', 'coreDmg', 0.25, 'add', 14, 120, 1.9, ['diamond-bit']),
+  // DRILL (col 0): speed and core damage first, then the tier gates and the late speed line.
+  // Speed lines compound ('pow'): "+25% per level" is exactly +25% drill speed on every level.
+  U('drill-power', 'drill', [0, 0], 'Drill Bit', 'drill', 'Drill 25% faster per level.', 'drillPower', 0.25, 'pow', 10, 25, 2.0),
+  U('core-breaker', 'drill', [0, 1], 'Core Breaker', 'hammer-drop', 'Cores take 15% more damage per level.', 'coreDmg', 0.15, 'pow', 12, 60, 1.9, ['drill-power']),
+  U('diamond-bit', 'drill', [0, 2], 'Diamond Bit', 'diamond-hard', 'Drill tier 2: cuts Bedrock. Needed to pass the Glacies shelf.', 'drillTier', 1, 'add', 1, 900, 1, ['drill-power'], { unlockPlanet: 1 }),
   U('plasma-bit', 'drill', [0, 3], 'Plasma Bit', 'laser-blast', 'Drill tier 3: cuts Deep Bedrock. Needed to pass the Verdance shelf.', 'drillTier', 1, 'add', 1, 15000, 1, ['diamond-bit'], { unlockPlanet: 2 }),
-  U('harmonic-drill', 'drill', [0, 4], 'Harmonic Drill', 'cogsplosion', 'Another x15% drill speed per level, stacks with Drill Bit.', 'drillPower', 0.15, 'mul', 8, 5000, 2.0, ['plasma-bit']),
+  U('harmonic-drill', 'drill', [0, 4], 'Harmonic Drill', 'cogsplosion', 'Another 10% drill speed per level, on top of Drill Bit.', 'drillPower', 0.1, 'pow', 6, 5000, 2.0, ['plasma-bit']),
   U('core-bit', 'drill', [0, 5], 'Core Bit', 'needle-drill', 'Drill tier 4: cuts Mantle Bedrock. Needed to pass the Pyre shelf.', 'drillTier', 1, 'add', 1, 150000, 1, ['plasma-bit'], { unlockPlanet: 3 }),
-  // FUEL (col 1)
-  U('fuel-tank', 'fuel', [1, 0], 'Fuel Tank', 'fuel-tank', '+5 s of fuel per level.', 'fuelMax', 5, 'add', 14, 20, 1.7),
-  U('fuel-injector', 'fuel', [1, 1], 'Fuel Injector', 'gas-pump', 'Drilling burns 8% less extra fuel per level.', 'drillFuel', -0.08, 'mul', 8, 60, 1.75, ['fuel-tank']),
+  // FUEL (col 1). The tank holds fuel units: you burn fuelDrain per second, plus drillFuel per second while drilling.
+  U('fuel-tank', 'fuel', [1, 0], 'Fuel Tank', 'fuel-tank', '+10 fuel per level.', 'fuelMax', 10, 'add', 8, 20, 1.75),
+  U('fuel-injector', 'fuel', [1, 1], 'Fuel Injector', 'gas-pump', 'The engine burns 10% less fuel per level, idle and drilling.', 'fuelDrain', -0.1, 'pow', 3, 60, 2.2, ['fuel-tank'],
+    { also: [{ stat: 'drillFuel', per: -0.1, mode: 'pow' }] }),
   U('cell-adapter', 'fuel', [1, 2], 'Cell Adapter', 'battery-pack', 'Fuel cells give +15% fuel per level.', 'fuelCellBonus', 0.15, 'add', 6, 80, 1.7, ['fuel-tank']),
-  U('idle-governor', 'fuel', [1, 3], 'Idle Governor', 'cog', 'Base fuel drain -3% per level.', 'fuelDrain', -0.03, 'mul', 5, 200, 1.8, ['fuel-injector']),
-  U('reserve-tank', 'fuel', [1, 4], 'Reserve Tank', 'jerrycan', 'Once per dive, refill +8 s when fuel runs dry.', 'reserveFuel', 8, 'add', 3, 400, 2.2, ['idle-governor']),
+  U('idle-governor', 'fuel', [1, 3], 'Bit Governor', 'cog', 'Drilling burns 20% less extra fuel per level.', 'drillFuel', -0.2, 'pow', 4, 200, 1.9, ['fuel-injector']),
+  U('reserve-tank', 'fuel', [1, 4], 'Reserve Tank', 'jerrycan', 'Once per dive, refill 10 fuel per level when the tank runs dry.', 'reserveFuel', 10, 'add', 3, 400, 2.2, ['idle-governor']),
   // HULL (col 2)
   U('hull-plating', 'hull', [2, 0], 'Hull Plating', 'layered-armor', '+25 hull per level.', 'hullMax', 25, 'add', 15, 30, 1.7),
   U('gas-filter', 'hull', [2, 1], 'Gas Filter', 'gas-mask', 'Blocks 10% of gas and spore damage per level.', 'gasFilter', 0.1, 'add', 8, 50, 1.55, ['hull-plating']),
@@ -298,7 +338,8 @@ export const UPGRADES = [
   // CARGO (col 3)
   U('cargo-bay', 'cargo', [3, 0], 'Cargo Bay', 'cargo-crate', '+4 ore slots per level.', 'cargoMax', 4, 'add', 16, 20, 1.72),
   U('compactor', 'cargo', [3, 1], 'Ore Compactor', 'anvil-impact', '+8% ore slots per level (after Cargo Bay).', 'cargoMax', 0.08, 'mul', 6, 250, 1.8, ['cargo-bay']),
-  U('wreck-insurance', 'cargo', [3, 2], 'Wreck Insurance', 'receive-money', 'Keep +10% more cargo when wrecked (from 50%).', 'wreckKeep', 0.1, 'add', 4, 150, 1.9, ['cargo-bay']),
+  U('wreck-insurance', 'cargo', [3, 2], 'Wreck Insurance', 'receive-money', 'Keep 10% more cargo per level when wrecked (from 50%).', 'wreckKeep', 0.1, 'add', 4, 150, 1.9, ['cargo-bay']),
+  U('reserve-winch', 'cargo', [3, 3], 'Reserve Winch', 'pulley-hook', 'A dry tank costs 10% less cargo per level (from 30%).', 'fuelLoss', -0.1, 'add', 2, 120, 2.5, ['cargo-bay']),
   // SENSORS (col 4)
   U('radar', 'sensors', [4, 0], 'Radar Range', 'radar-sweep', '+1 cell of radar per level.', 'radar', 1, 'add', 6, 40, 1.9),
   U('ore-scanner', 'sensors', [4, 1], 'Ore Scanner', 'radar-dish', 'See ores 2 cells further than radar per level.', 'oreSense', 2, 'add', 4, 120, 1.8, ['radar']),
@@ -306,11 +347,11 @@ export const UPGRADES = [
   // UTILITY (col 5)
   U('bombs', 'utility', [5, 0], 'Charges', 'dynamite', '+1 bomb per dive (3x3 blast, clears bedrock).', 'bombs', 1, 'add', 6, 60, 1.6),
   U('bomb-radius', 'utility', [5, 1], 'Shaped Charge', 'cluster-bomb', 'Bomb blast +1 cell radius (5x5, then 7x7).', 'bombRadius', 1, 'add', 2, 600, 4, ['bombs']),
-  U('thrusters', 'utility', [5, 2], 'Thrusters', 'rocket-thruster', 'Move through open tunnels 6% faster per level.', 'moveTime', -0.06, 'mul', 8, 90, 1.75, ['bombs']),
+  U('thrusters', 'utility', [5, 2], 'Thrusters', 'rocket-thruster', 'Move through open tunnels 6% faster per level.', 'moveTime', -0.06, 'pow', 8, 90, 1.75, ['bombs']),
   U('auto-repair', 'utility', [5, 3], 'Repair Arm', 'spanner', 'Repair 0.5 hull per second per level while diving.', 'hullRegen', 0.5, 'add', 6, 500, 1.8, ['thrusters']),
-  // DRONES (col 6): idle income from best depth.
-  U('drone-bay', 'drones', [6, 0], 'Drone Bay', 'delivery-drone', '+1 mining drone (max 8). Earns from your best depth, even offline.', 'drones', 1, 'add', 8, 150, 2.2),
-  U('drone-chip', 'drones', [6, 1], 'Drone Chip', 'processor', 'Drones earn +20% per level.', 'droneRate', 0.2, 'mul', 8, 300, 2.1, ['drone-bay']),
+  // DRONES (col 6): idle income from best depth. The shop shows the exact +$/s (game.droneRateIf).
+  U('drone-bay', 'drones', [6, 0], 'Drone Bay', 'delivery-drone', '+1 mining drone (max 8). Each earns from your best depth on this planet, even offline.', 'drones', 1, 'add', 8, 150, 2.2),
+  U('drone-chip', 'drones', [6, 1], 'Drone Chip', 'processor', 'Drones earn 15% more per level.', 'droneRate', 0.15, 'pow', 8, 300, 2.1, ['drone-bay']),
   U('drone-uplink', 'drones', [6, 2], 'Uplink Mast', 'aerial-signal', 'Offline drone income cap +1 hour per level (from 2).', 'idleCap', 1, 'add', 4, 600, 2, ['drone-chip']),
   // MARKET (col 7)
   U('market-value', 'market', [7, 0], 'Ore Broker', 'trade', 'Ore sells for +10% per level.', 'oreMult', 0.1, 'add', 15, 50, 1.85),
@@ -324,14 +365,14 @@ export const UPGRADES = [
 // Shards: 3 + 4 + 5 + 6 = 18 before the win, then ENDLESS.shards per endless core.
 // ---------------------------------------------------------------------------------------------
 export const PERKS = [
-  { id: 'resonant-bit', name: 'Resonant Bit', icon: 'gears', desc: 'Drill 25% faster per level, forever.', cost: 1, max: 4, stat: 'drillPower', per: 0.25, mode: 'mul' },
+  { id: 'resonant-bit', name: 'Resonant Bit', icon: 'gears', desc: 'Drill 15% faster per level, forever.', cost: 1, max: 4, stat: 'drillPower', per: 0.15, mode: 'pow' },
   { id: 'deep-tanks', name: 'Deep Tanks', icon: 'chemical-tank', desc: '+10% fuel capacity per level, forever.', cost: 1, max: 3, stat: 'fuelMax', per: 0.1, mode: 'mul' },
   { id: 'ablative-hull', name: 'Ablative Hull', icon: 'energy-shield', desc: '+30% hull per level.', cost: 1, max: 3, stat: 'hullMax', per: 0.3, mode: 'mul' },
   { id: 'ore-magnet', name: 'Ore Magnet', icon: 'magnet', desc: 'Ore sells for +20% per level.', cost: 2, max: 4, stat: 'oreMult', per: 0.2, mode: 'mul' },
   { id: 'fold-space', name: 'Folded Hold', icon: 'knapsack', desc: '+25% cargo slots per level.', cost: 1, max: 4, stat: 'cargoMax', per: 0.25, mode: 'mul' },
   { id: 'drone-swarm', name: 'Drone Swarm', icon: 'nano-bot', desc: '+1 drone per level, forever.', cost: 1, max: 3, stat: 'drones', per: 1, mode: 'add' },
-  { id: 'core-lance', name: 'Core Lance', icon: 'atom-core', desc: '+50% core damage per level.', cost: 2, max: 4, stat: 'coreDmg', per: 0.5, mode: 'add' },
-  { id: 'quick-winch', name: 'Quick Winch', icon: 'rocket-flight', desc: 'Move through tunnels 10% faster per level, forever.', cost: 1, max: 3, stat: 'moveTime', per: -0.1, mode: 'mul' },
+  { id: 'core-lance', name: 'Core Lance', icon: 'atom-core', desc: 'Cores take 25% more damage per level.', cost: 2, max: 4, stat: 'coreDmg', per: 0.25, mode: 'pow' },
+  { id: 'quick-winch', name: 'Quick Winch', icon: 'rocket-flight', desc: 'Move through tunnels 10% faster per level, forever.', cost: 1, max: 3, stat: 'moveTime', per: -0.1, mode: 'pow' },
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -447,13 +488,13 @@ export const TEXT = {
   title: 'Core Sample',
   titleBlurb: 'Drill a hostile planet down to its core, one dive at a time. Sell the haul, upgrade the rig, crack the core, launch to the next world.',
   tips: [
-    'Fuel runs out? The winch hauls you up and you keep every piece of ore.',
+    'Run the tank dry and the emergency winch drops 30% of your cargo, the cheapest first. Press E in time and you keep it all.',
     'Wreck the hull and you lose half the cargo. Surface early when it gets ugly.',
     'Ores and hazards only show inside your radar. Dig wide, not just deep.',
-    'Hard rock is always drillable. It is just slow. Go around if fuel is tight.',
-    'Bedrock needs a better bit. Bombs clear it anyway.',
+    'Grey hard rock is always drillable, just slow. Go around if fuel is tight.',
+    'Dark striped BEDROCK cannot be drilled on Ferrum: it needs a Diamond Bit. Go around it, or blow it up with a bomb (Charges).',
     'Gas pockets explode when drilled. A Gas Filter takes the sting out.',
-    'You can only move up through open tunnels. Plan a way back, or do not bother.',
+    'You can drill up too, at half speed. Your old shafts stay open between dives: drop straight down them.',
     'Cores keep their damage between dives. Every scratch counts.',
     'Fuel cells refill the tank. A Cell Adapter makes each one worth more.',
     'Supply crates pay credits on the spot, cargo space or not.',
@@ -471,6 +512,7 @@ export const TEXT = {
     'Press E to surface any time. Space drops a bomb.',
     'The Ore Broker pays off on every single piece you ever sell.',
     'A deeper record makes every drone on that planet earn more.',
+    'The planet remembers: mined-out cells stay empty, and fresh ore shows up only in ground you have not dug.',
   ],
   planetIntro: PLANETS.map((p) => p.intro),
   crackTitle: 'CORE CRACKED',
@@ -479,7 +521,7 @@ export const TEXT = {
   winTitle: 'FOUR CORES',
   winText: 'Pyre splits open, the last core of the route. Four worlds sampled to the centre, and the rig still runs. Keep drilling: endless cores grow tougher and pay shards every time.',
   wreckText: 'Hull breached. The winch drags what is left of the pod home.',
-  fuelText: 'Tank dry. The winch hauls you up.',
+  fuelText: 'Tank dry. The emergency winch hauls you up and drops the cheapest 30% of the cargo on the way.',
   surfaceText: 'Back on the surface with the haul.',
   offlineText: 'Your drones kept digging while you were away.',
   credits: 'Icons by Lorc, Delapouite and contributors at game-icons.net (CC BY 3.0). Fonts: Archivo Black and Space Mono (SIL Open Font License). Made with plain JavaScript and WebAudio.',
@@ -494,7 +536,7 @@ export const levelCost = (cost, level) => Math.round(cost.base * Math.pow(cost.g
 // Cost in shards of the next level of a perk (Infinity at max).
 export const perkCost = (perk, level) => (level >= (perk.max ?? 1) ? Infinity : perk.cost * (level + 1));
 
-// Effective stats from upgrade levels, perk levels and found artifact ids. Adds first, then muls, then clamps.
+// Effective stats from upgrade levels, perk levels and found artifact ids. Adds first, then muls, then pows, then clamps.
 // Systems may use this or their own; it follows the rule written above BASE_STATS.
 export function computeStats(upgrades = {}, perks = {}, artifacts = []) {
   const mods = [];
@@ -505,6 +547,7 @@ export function computeStats(upgrades = {}, perks = {}, artifacts = []) {
   const s = { ...BASE_STATS };
   for (const m of mods) if (m.mode === 'add') s[m.stat] += m.per * m.lvl;
   for (const m of mods) if (m.mode === 'mul') s[m.stat] *= Math.max(0.05, 1 + m.per * m.lvl);
+  for (const m of mods) if (m.mode === 'pow') s[m.stat] *= Math.pow(Math.max(0.05, 1 + m.per), m.lvl);
   for (const k of FRACTION_STATS) s[k] = Math.min(FRACTION_CAP, Math.max(0, s[k]));
   s.cargoMax = Math.floor(s.cargoMax);
   return s;

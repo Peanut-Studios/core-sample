@@ -52,6 +52,7 @@
               <div class="gauge-core" data-icon="planet-core"></div>
             </div>
             <div class="hud-bars">
+              <div class="fuel-warn" id="fuelWarn"><span class="ci" data-icon="fuel-tank"></span>LOW FUEL <kbd>E</kbd> to surface</div>
               <div class="meter fuel" id="meterFuel"><span class="ci" data-icon="fuel-tank"></span><div class="bar"><i></i></div><b>60</b></div>
               <div class="meter hull" id="meterHull"><span class="ci" data-icon="shield"></span><div class="bar"><i></i></div><b>60</b></div>
             </div>
@@ -60,8 +61,10 @@
               <div class="cargo-slots" id="cargoSlots"></div>
             </div>
             <div class="hud-core" id="hudCore"><span class="ci" data-icon="planet-core"></span><div class="bar"><s class="trail"></s><i class="fill"></i><u class="flash"></u></div><b>CORE</b><em id="hudCorePct">100%</em></div>
+            <div class="stage-note" id="stageNote" role="status" aria-live="polite"></div>
           </div>
           <div class="banner" id="banner"></div>
+          <div class="hints" id="hints"></div>
           <div class="stage-base" id="stageBase"></div>
         </div>
       </div>
@@ -71,10 +74,10 @@
     <section class="col-right">
       <div class="panel side" id="side">
         <div class="side-base" id="sideBase">
-          <div class="tree-wrap" id="treeWrap"><div class="tree" id="tree"></div></div>
+          <div class="tree-box" id="treeBox"><div class="tree-wrap" id="treeWrap"><div class="tree" id="tree"></div></div><button class="more-chip" id="treeMore" type="button" tabindex="-1">MORE BELOW <span aria-hidden="true">&darr;</span></button></div>
           <div class="go">
             <button class="btn ink-b launch" data-act="launch" id="launchBtn" hidden><span class="ci" data-icon="rocket"></span><span id="launchLbl">LAUNCH</span></button>
-            <button class="btn big dive" data-act="dive" id="diveBtn"><span class="ci" data-icon="drill"></span><span>DIVE<small id="diveSub">Dive #1</small></span></button>
+            <button class="btn big dive" data-act="dive" id="diveBtn"><span class="ci" data-icon="drill"></span><span>DIVE<small id="diveSub">Dive #1</small></span><kbd class="key">ENTER</kbd></button>
           </div>
         </div>
         <div class="side-dive" id="sideDive" hidden>
@@ -88,7 +91,7 @@
               <button class="pad down" data-dir="down" aria-label="Down"><svg viewBox="0 0 24 24"><path d="M12 19L4 8h16z"/></svg><kbd>S</kbd></button>
             </div>
             <div class="pad-actions">
-              <button class="btn ink-a bomb" data-act="bomb" id="bombBtn" data-tip="&lt;h4&gt;Bomb&lt;/h4&gt;Clears a 3x3 area around the pod. (Space)"><span class="ci" data-icon="unlit-bomb"></span><span>BOMB</span><i class="count" id="bombCount">0</i></button>
+              <button class="btn ink-a bomb" data-act="bomb" id="bombBtn" data-tip="&lt;h4&gt;Bomb&lt;/h4&gt;Clears a 3x3 area around the pod. (Space)"><span class="ci" data-icon="unlit-bomb"></span><span>BOMB</span><kbd>SPACE</kbd><i class="count" id="bombCount">0</i></button>
               <button class="btn surface" data-act="surface" data-tip="&lt;h4&gt;Surface&lt;/h4&gt;Winch up now and keep the whole haul. (E)"><span class="ci" data-icon="return-arrow"></span><span>SURFACE</span><kbd>E</kbd></button>
             </div>
           </div>

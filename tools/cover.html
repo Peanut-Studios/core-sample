@@ -71,9 +71,11 @@ for (let i = 0; i < 14; i++) {
   if (Math.abs(x - SX) < 40 || Math.hypot(x - CORE.x, y - CORE.y) < CORE.r + 40) continue;
   const s = blobPath(x, y, 11 + hash2(i, 13, 4) * 4, 7, i * 5, 0.18);
   knock((g) => g.fill(s));
-  B.fillStyle = halftone(B, P.b, 0.62, k, ANGLE.b, 3); B.fill(s);
-  A.save(); A.clip(s); A.fillStyle = halftone(A, P.a, 0.4, k, ANGLE.a, 3); A.beginPath(); A.arc(x + 4, y + 5, 11, 0, TAU); A.fill(); A.restore();
-  D.strokeStyle = P.dark; D.lineWidth = 1.4; D.stroke(s);
+  // hard rock, as in the game: matte grey stone, never a find
+  A.fillStyle = halftone(A, P.a, 0.14, k, ANGLE.a, 3); A.fill(s);
+  D.fillStyle = halftone(D, P.dark, 0.32, k, ANGLE.dark, 2.6); D.fill(s);
+  D.save(); D.clip(s); D.fillStyle = halftone(D, P.dark, 0.5, k, ANGLE.dark, 2.6); D.beginPath(); D.arc(x + 4, y + 5, 12, 0, TAU); D.fill(); D.restore();
+  D.strokeStyle = rgba(P.dark, 0.75); D.lineWidth = 1.2; D.stroke(s);
   D.lineWidth = 0.9; D.beginPath(); D.moveTo(x - 5, y - 7); D.lineTo(x - 1, y - 1); D.lineTo(x + 5, y + 2); D.stroke();
 }
 
@@ -97,6 +99,17 @@ for (const [name, ik, x, y] of ores) {
   const ip = iconPath(name);
   for (const g of [A, B, D]) { g.save(); g.globalCompositeOperation = 'destination-out'; withIcon(g, x, y, 34, 0, false, (sc) => { g.lineJoin = 'round'; g.lineWidth = 5.2 / sc; g.strokeStyle = '#000'; g.fillStyle = '#000'; g.stroke(ip); g.fill(ip); }); g.restore(); }
   const main = ink[ik] || D;
+  if (name !== 'glowing-artifact' && name !== 'ammonite-fossil' && name !== 'fuel-tank') {
+    // ore, as in the game: a solid coin of its ink, paper icon, dark rim, off-register rim of the other ink
+    const o = ik === 'a' ? 'b' : 'a';
+    knock((g) => { g.beginPath(); g.arc(x, y, 21, 0, TAU); g.fill(); });
+    main.fillStyle = P[ik]; main.beginPath(); main.arc(x, y, 18, 0, TAU); main.fill();
+    ink[o].lineWidth = 2.2; ink[o].strokeStyle = P[o]; ink[o].beginPath(); ink[o].arc(x + 1, y + 1.2, 19, 0, TAU); ink[o].stroke();
+    D.lineWidth = 1.5; D.strokeStyle = P.dark; D.beginPath(); D.arc(x, y, 18, 0, TAU); D.stroke();
+    drawIconPrint(D, name, x + 1.5, y + 1.7, 25, { main: rgba(P.dark, 0.85) });
+    knock((g) => withIcon(g, x, y, 25, 0, false, () => g.fill(iconPath(name))));
+    continue;
+  }
   drawIconPrint(D, name, x + 1.6, y + 1.6, 34, { main: P.dark });
   drawIconPrint(main, name, x, y, 34, { main: ik === 'dark' ? P.dark : P[ik] });
 }

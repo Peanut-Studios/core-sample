@@ -20,15 +20,17 @@ const HARD = TILE_IDS.map((id) => {
   return typeof h === 'number' ? h : 1;
 });
 const WINDOW = 34;          // rows searched below the pod
+const UPWIN = 4;            // rows searched above the pod (the pod can drill up, slower)
 const REPLAN_MOVES = 3;     // re-plan every N cells entered along a path (sooner if knocked off it)
-const DIRS = [['down', 0, 1], ['left', -1, 0], ['right', 1, 0]];
+const DIRS = [['down', 0, 1], ['left', -1, 0], ['right', 1, 0], ['up', 0, -1]];
+const UP_DRILL = WORLD.upDrill || 1.5;
 
 // Stat weights for the shop: how much a level of an upgrade that raises this stat is worth.
 const STAT_WEIGHT = {
   drillPower: 4, fuelMax: 4, cargoMax: 3.2, drillTier: 2, hullMax: 1.4, radar: 1.4, moveTime: 1.2,
   oreMult: 3, coreDmg: 2.2, drones: 1.6, droneRate: 1.2, bombs: 1.0, bombRadius: 0.5, heatShield: 1.2,
   gasFilter: 1.0, armor: 1.0, critterArmor: 1.0, bounty: 0.4, fuelCellBonus: 0.8, crateBonus: 0.6,
-  wreckKeep: 0.6, fuelDrain: 2.5, drillFuel: 1.2,
+  wreckKeep: 0.6, fuelDrain: 2.5, drillFuel: 1.2, fuelLoss: 0.3, reserveFuel: 0.6, idleCap: 0.3,
 };
 
 // Tiny binary heap keyed by float priority, storing integer node ids.
@@ -160,7 +162,19 @@ export class Bot {
     // Surfacing: cargo full and nothing worth more than the cargo is near, or about to wreck.
     const cargoVal = this.cargoValue(d, st);
     if (d.hull <= Math.max(8, d.hullMax * 0.22) && cargoVal > 0) return { type: 'surface' };
+    // Running dry drops fuelLoss of the cargo (cheapest first); surfacing keeps it all. Stay while the
+    // seconds left are worth more than that loss, i.e. go home just before the tank (and reserve) is empty.
+    const burn = ((st.fuelDrain || 1) + (p.drilling ? (st.drillFuel || 0) : 0));
+    const secsLeft = (d.fuel + (d.reserve || 0)) / Math.max(0.05, burn);
+    const loss = this.expectedFuelLoss(d, st);
+    if (loss > 0 && secsLeft < 0.6 + Math.min(1.5, loss / 40)) return { type: 'surface' };
 
+    // A critter next to the pod bites every second: drill into it first (it pays a bounty too).
+    for (const c of d.critters || []) {
+      const dx = c.x - p.x; const dy = c.y - p.y;
+      if (Math.abs(dx) + Math.abs(dy) !== 1) continue;
+      return this.hold(dx < 0 ? 'left' : dx > 0 ? 'right' : dy > 0 ? 'down' : 'up');
+    }
     if (here !== this.lastCell) {
       this.lastCell = here; this.moves++; this.stuck = 0;
       // Follow the planned path: drop the steps already taken.
@@ -207,6 +221,16 @@ export class Bot {
     return v;
   }
 
+  // Credits lost if the tank runs dry now: fuelLoss of the pieces, rounded up, the cheapest first.
+  expectedFuelLoss(d, st) {
+    let n = Math.ceil(d.cargoCount * (st.fuelLoss ?? 0) - 1e-9);
+    if (n <= 0) return 0;
+    const ids = Object.keys(d.cargo).sort((a, b) => (TILES[a].value || 0) - (TILES[b].value || 0));
+    let v = 0;
+    for (const id of ids) { const k = Math.min(n, d.cargo[id]); v += k * (TILES[id].value || 0) * (st.oreMult || 1); n -= k; if (n <= 0) break; }
+    return v;
+  }
+
   canDrill(tid, st) {
     const t = TILES[TILE_IDS[tid]];
     if (!t) return false;
@@ -221,7 +245,7 @@ export class Bot {
   plan(game, d, st) {
     const cols = d.cols; const rows = d.rows;
     const p = d.pod;
-    const y0 = p.y; const y1 = Math.min(rows - 1, p.y + WINDOW);
+    const y0 = Math.max(0, p.y - UPWIN); const y1 = Math.min(rows - 1, p.y + WINDOW);
     const n = (y1 - y0 + 1) * cols;
     if (!this.dist || this.dist.length < n) {
       this.dist = new Float64Array(n); this.prev = new Int32Array(n); this.heap = new Heap(n);
@@ -240,20 +264,22 @@ export class Bot {
     const L = (x, y) => (y - y0) * cols + x;
     const isLavaSeen = (x, y) => y >= 0 && y < rows && x >= 0 && x < cols && KIND[grid[y * cols + x]] === 'lava' && (seen[y * cols + x] || KIND[grid[y * cols + x]] === 'lava');
     // Cost to enter cell (x,y). Unseen ores/hazards look like dirt (fog of war).
-    const enter = (x, y) => {
+    const enter = (x, y, up) => {
       const i = y * cols + x; const tid = grid[i]; let k = KIND[tid];
       const vis = seen[i];
+      const pw = up ? power / UP_DRILL : power;
       let c;
       if (k === 'empty') c = moveT;
       else if (k === 'lava') return Infinity;
       else if (k === 'core') return Infinity;
-      else if (!vis && (k === 'ore' || k === 'gas' || k === 'fuel' || k === 'crate' || k === 'fossil' || k === 'artifact')) c = 0.7 / power + moveT;
+      else if (y >= rows - 1) return Infinity;
+      else if (!vis && (k === 'ore' || k === 'gas' || k === 'fuel' || k === 'crate' || k === 'fossil' || k === 'artifact')) c = 0.7 / pw + moveT;
       else if (k === 'bedrock' || TILES[TILE_IDS[tid]].tier) {
-        if (tier >= (TILES[TILE_IDS[tid]].tier || 2)) c = HARD[tid] / power + moveT;
-        else if (bombs > 0 && tier + 1 + (st.bombTier || 0) >= (TILES[TILE_IDS[tid]].tier || 2)) c = 3 + moveT;
+        if (tier >= (TILES[TILE_IDS[tid]].tier || 2)) c = HARD[tid] / pw + moveT;
+        else if (!up && bombs > 0 && tier + 1 + (st.bombTier || 0) >= (TILES[TILE_IDS[tid]].tier || 2)) c = 3 + moveT;
         else return Infinity;
       } else {
-        c = HARD[tid] / power + moveT;
+        c = HARD[tid] / pw + moveT;
         if (!Number.isFinite(c)) return Infinity;
       }
       if (vis && k === 'gas') {
@@ -297,9 +323,9 @@ export class Bot {
           }
         }
       }
-      for (let j = 0; j < 3; j++) {
+      for (let j = 0; j < 4; j++) {
         const nx = ux + DIRS[j][1]; const ny = uy + DIRS[j][2];
-        if (nx < 0 || nx >= cols || ny > y1) continue;
+        if (nx < 0 || nx >= cols || ny > y1 || ny < y0 || (j === 3 && ny < WORLD.surfaceRows)) continue;
         const gi = ny * cols + nx;
         const k = KIND[grid[gi]];
         if (k === 'core') {
@@ -307,7 +333,7 @@ export class Bot {
           continue;
         }
         if (k === 'bedrock' && tier < (TILES[TILE_IDS[grid[gi]]].tier || 2)) blockedTier = Math.max(blockedTier, TILES[TILE_IDS[grid[gi]]].tier || 2);
-        const c = enter(nx, ny);
+        const c = enter(nx, ny, j === 3);
         if (!Number.isFinite(c)) continue;
         const v = L(nx, ny);
         const nd = kk + c;
