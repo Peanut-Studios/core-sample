@@ -267,7 +267,7 @@ export class UI {
         case 'depth-record': if (!this.diveFlags.rec) { this.diveFlags.rec = true; this.banner(`NEW RECORD`, `${e.depth} m on ${PLANETS[this.game.meta.planet].name}`); } break;
         case 'low-fuel': this.hit('fuelWarn', 'pulse'); break; // the tag at the fuel bar, never over the ground
         case 'low-hull': this.toast('broken-shield', 'Hull critical. Surface to keep the haul.', 'bad'); break;
-        case 'hurt': case 'gas': this.hit('meterHull'); this.lastHurt = { source: e.source || (e.type === 'gas' ? 'gas' : null), t: performance.now() }; break;
+        case 'hurt': case 'gas': this.hit('meterHull'); this.lastHurt = { source: e.source || (e.type === 'gas' ? 'gas' : null), t: performance.now() }; if (e.critter) this.hints.show('critter'); break;
         case 'heat': this.lastHurt = { source: 'heat', t: performance.now() }; if (!this._heatT || performance.now() - this._heatT > 600) { this._heatT = performance.now(); this.hit('meterHull'); } break;
         case 'bomb': this.hit('bombBtn', 'used'); break;
         case 'core-hit': this.coreBar.kick = 1; this.coreBar.hold = 0.35; break;
@@ -304,6 +304,10 @@ export class UI {
     const d = this.game.dive;
     const kind = TILES[e.tile]?.kind;
     const reason = e.reason || (kind === 'bedrock' ? 'tier' : kind === 'lava' ? 'lava' : null);
+    if (reason === 'lava') {
+      this.note('lava', `${ci('lava')}<span><b>LAVA</b> never breaks, not even to a bomb. It burns while you touch it: go around.</span>`);
+      return;
+    }
     if (reason !== 'tier') return;
     const need = needText(e.need ?? TILES[e.tile]?.tier);
     const bombs = d?.bombs > 0;

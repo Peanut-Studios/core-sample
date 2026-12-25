@@ -46,7 +46,7 @@ async function page0() {
   page.on('pageerror', (e) => errors.push(String(e)));
   // a returning player: the first-dive hints are already seen, sound off
   await page.addInitScript(() => {
-    localStorage.setItem('core-sample.hints', JSON.stringify({ drill: 1, sideways: 1, hover: 1, core: 1, surface: 1, bedrock: 1 }));
+    localStorage.setItem('core-sample.hints', JSON.stringify({ drill: 1, sideways: 1, hover: 1, core: 1, critter: 1, surface: 1, bedrock: 1 }));
   });
   await page.goto(base);
   await page.waitForSelector('body[data-ready="1"]');
@@ -70,7 +70,9 @@ async function botPlay(page, secs, until = null) {
       else if (a && a.type === 'bomb') window.__pw.bomb();
       await new Promise((r) => setTimeout(r, 50));
     }
+    window.__pw.setInput(null);
   }, { secs, until });
+  await page.waitForTimeout(1200); // let pickup flashes settle
 }
 const shot = (page, name) => page.screenshot({ path: `${OUT}/${name}.jpg`, type: 'jpeg', quality: 93 });
 
@@ -131,6 +133,13 @@ async function parkOnCore(page, hpFrac) {
   await page.evaluate(() => window.__pw.dive());
   await botPlay(page, 34);
   await shot(page, '5-pyre-dive');
+  await page.close();
+}
+if (process.env.CHECK_PYRE_BASE) { // not a store shot: the Pyre rig, to check the yellow text
+  const page = await page0();
+  await load(page, saves.pyre);
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: `${OUT}/check-pyre-base.png` });
   await page.close();
 }
 await browser.close();

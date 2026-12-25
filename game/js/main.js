@@ -111,6 +111,7 @@ function begin(game, { first = false, offline = 0, recovered = null } = {}) {
   acc = 0;
   if (first) ui.modals.intro(game.meta.planet, { first: true });
   if (recovered) ui.modals.haul(recovered, () => ui.refreshBase(true));
+  if (game.refunded > 0) ui.toast('coins', `Refunded <b>$${Math.round(game.refunded).toLocaleString('en-US')}</b> for upgrade levels that did nothing`, 'good');
   if (offline > 0) ui.modals.offline(offline.credits ?? offline, offline.secs ?? 0);
   save();
 }

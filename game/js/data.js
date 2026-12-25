@@ -167,10 +167,10 @@ export const TILES = {
   amber: { kind: 'ore', name: 'Amber', hard: 3.3, value: 101, icon: 'amber-mosquito', ink: 'b' },
   emerald: { kind: 'ore', name: 'Emerald', hard: 3.9, value: 146, icon: 'emerald', ink: 'a' },
   gold: { kind: 'ore', name: 'Gold', hard: 4.6, value: 212, icon: 'gold-nuggets', ink: 'b' },
-  ruby: { kind: 'ore', name: 'Ruby', hard: 6.0, value: 307, icon: 'fire-gem', ink: 'a' },
-  obsidian: { kind: 'ore', name: 'Obsidian', hard: 7.0, value: 445, icon: 'striking-diamonds', ink: 'a' },
-  magmapearl: { kind: 'ore', name: 'Magma Pearl', hard: 8.5, value: 645, icon: 'oyster-pearl', ink: 'b' },
-  voidopal: { kind: 'ore', name: 'Void Opal', hard: 10, value: 935, icon: 'crystalize', ink: 'a' },
+  ruby: { kind: 'ore', name: 'Ruby', hard: 6.0, value: 490, icon: 'fire-gem', ink: 'a' },
+  obsidian: { kind: 'ore', name: 'Obsidian', hard: 7.0, value: 710, icon: 'striking-diamonds', ink: 'a' },
+  magmapearl: { kind: 'ore', name: 'Magma Pearl', hard: 8.5, value: 1030, icon: 'oyster-pearl', ink: 'b' },
+  voidopal: { kind: 'ore', name: 'Void Opal', hard: 10, value: 1500, icon: 'crystalize', ink: 'a' },
   // Specials
   artifact: { kind: 'artifact', name: 'Artifact', hard: 1.0, icon: 'glowing-artifact' },
   fossil: { kind: 'fossil', name: 'Fossil', hard: 0.8, icon: 'ammonite-fossil' },
@@ -361,7 +361,7 @@ export const UPGRADES = [
   // MARKET (col 7)
   U('market-value', 'market', [7, 0], 'Ore Broker', 'trade', 'Ore sells for +10% per level.', 'oreMult', 0.1, 'add', 15, 50, 1.85),
   U('crate-bonus', 'market', [7, 1], 'Salvage Rights', 'open-treasure-chest', 'Supply crates pay +25% per level.', 'crateBonus', 0.25, 'add', 8, 70, 1.7, ['market-value']),
-  U('bounty', 'market', [7, 2], 'Pest Bounty', 'wanted-reward', 'Critter bounties +50% per level.', 'bounty', 0.5, 'add', 6, 400, 1.7, ['crate-bonus']),
+  U('bounty', 'market', [7, 2], 'Pest Bounty', 'wanted-reward', 'Critter bounties +25% per level.', 'bounty', 0.25, 'add', 6, 400, 1.7, ['crate-bonus']),
   U('appraiser', 'market', [7, 3], 'Appraiser', 'magnifying-glass', 'Fossils pay +25% per level.', 'fossilBonus', 0.25, 'add', 6, 300, 1.8, ['crate-bonus']),
 ];
 
@@ -465,7 +465,7 @@ export const CRITTERS = {
     lore: 'Small, fast and fond of warm metal. It chews through refrozen ice as if it were snow.' },
   crawler: { name: 'Spore Crawler', icon: 'snail', hp: 4, speed: 0.8, dmg: 9, hitCooldown: 1.2, bounty: 450, sense: 7,
     lore: 'A shelled grazer that carries a spore garden on its back and bites anything that is not a mushroom.' },
-  fireworm: { name: 'Magma Eel', icon: 'eel', hp: 8, speed: 1.6, dmg: 14, hitCooldown: 1, bounty: 2200, sense: 8,
+  fireworm: { name: 'Magma Eel', icon: 'eel', hp: 8, speed: 1.6, dmg: 14, hitCooldown: 1, bounty: 1200, sense: 8,
     lore: 'It swims through molten rock as if it were water, and through your hull as if it were rock.' },
 };
 
@@ -554,7 +554,7 @@ export function computeStats(upgrades = {}, perks = {}, artifacts = []) {
   for (const m of mods) if (m.mode === 'mul') s[m.stat] *= Math.max(0.05, 1 + m.per * m.lvl);
   for (const m of mods) if (m.mode === 'pow') s[m.stat] *= Math.pow(Math.max(0.05, 1 + m.per), m.lvl);
   for (const k of FRACTION_STATS) s[k] = Math.min(FRACTION_CAP, Math.max(0, s[k]));
-  s.cargoMax = Math.floor(s.cargoMax);
+  s.cargoMax = Math.round(s.cargoMax); // round, not floor: +8% of 12 slots must still add one
   return s;
 }
 

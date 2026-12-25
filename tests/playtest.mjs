@@ -537,6 +537,41 @@ function checkDugMap() {
 // A reload or a closed tab mid-dive must not lose the dive: the save carries its haul so far, and
 // loading banks it exactly like surfacing would.
 // save.js in Node: a fake localStorage (no IndexedDB here, so localStorage alone decides the status).
+// Late-game tester findings: dead levels at a stat's cap, lava vs bombs, ore as the main income.
+function checkLateGame() {
+  // Heat Shield with the Ember Crown reaches the 90% cap before level 9: the rest is not for sale
+  const g = new Game({ seed: 2 });
+  const hs = D.UPGRADES.find((u) => u.id === 'heat-shield');
+  g.meta.artifacts = ['ember-crown'];
+  for (const r of hs.requires || []) g.meta.upgrades[r] = 1;
+  g.meta.upgrades['heat-shield'] = 7; g.meta.credits = 1e9;
+  check(g.stats().heatShield >= 0.9 - 1e-9 && g.atCap('heat-shield') && !g.canBuy('heat-shield') && !Number.isFinite(g.upgradeCost('heat-shield')),
+    `Heat Shield at its cap (${Math.round(g.stats().heatShield * 100)}%) cannot be bought again`);
+  check(!g.buy('heat-shield') && g.upgradeLevel('heat-shield') === 7, 'buying a capped level does nothing and costs nothing');
+  // an old save that bought the dead levels gets them refunded once
+  const save = JSON.parse(JSON.stringify(g.toJSON()));
+  save.meta.upgrades['heat-shield'] = 9; save.meta.credits = 100;
+  const back = D.levelCost(hs.cost, 7) + D.levelCost(hs.cost, 8);
+  const l = Game.fromJSON(save);
+  check(l.upgradeLevel('heat-shield') === 7 && Math.abs(l.meta.credits - (100 + back)) < 1e-6 && l.refunded === back,
+    `a save with dead Heat Shield levels is refunded $${back} (level ${l.upgradeLevel('heat-shield')}, $${Math.round(l.meta.credits)})`);
+  const l2 = Game.fromJSON(JSON.parse(JSON.stringify(l.toJSON())));
+  check(l2.refunded === 0 && l2.meta.credits === l.meta.credits, 'the refund is paid only once');
+  // every other upgrade level at its max still does something on a plain save
+  const g3 = new Game({ seed: 2 });
+  check(D.UPGRADES.every((u) => !g3.atCap(u.id)), 'no upgrade starts at its cap');
+  // a bomb next to lava says it is bomb-proof
+  const gl = lab({});
+  const dl = gl.dive; setCell(dl, dl.pod.x, dl.pod.y + 1, 'lava');
+  gl.meta.upgrades.bombs = 1; dl.bombs = 1; gl.events.length = 0;
+  gl.bomb();
+  const evl = gl.events.filter((e) => e.type === 'blocked' && e.reason === 'lava' && e.byBomb);
+  check(evl.length === 1 && dl.grid[(dl.pod.y + 1) * dl.cols + dl.pod.x] === T('lava'), 'a bomb leaves lava and says it is bomb-proof');
+  // on the last planet ore is worth more than its worm
+  const top = Math.max(...D.PLANETS[3].bands.flatMap((b) => (b.ores || []).map(([id]) => D.TILES[id]?.value || 0)));
+  check(top >= D.CRITTERS.fireworm.bounty, `Pyre's best ore (${top}) is worth at least its worm (${D.CRITTERS.fireworm.bounty})`);
+}
+
 // Saves written by earlier public builds (made by their own bots: tests/fixtures) must load
 // with nothing lost, and the game must keep playing from them.
 function checkOldSaves() {
@@ -1030,6 +1065,7 @@ if (!isMainThread) {
   group('save', checkSave);
   group('interrupted dive', checkInterruptedDive);
   group('old public saves', checkOldSaves);
+  group('late game', checkLateGame);
   try { await checkSaveStore(); } catch (e) { check(false, `save store: threw ${e && e.stack ? e.stack.split('\n').slice(0, 3).join(' | ') : e}`); }
   group('idle earnings', checkIdle);
   group('world gen', checkWorldGen);

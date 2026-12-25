@@ -49,12 +49,26 @@ export function multiplyHex(a, b) {
   return `#${A.map((v, i) => Math.round((v * B[i]) / 255).toString(16).padStart(2, '0')).join('')}`;
 }
 
+// Relative luminance (0..1) of a #rrggbb colour.
+export function luma(h) {
+  const [r, g, b] = hexRgb(h).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function mixInk(a, b, t) {
+  const A = hexRgb(a), B = hexRgb(b);
+  return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, '0')).join('');
+}
+
 // Switches the page inks to a planet.
 export function applyTheme(planetIndex) {
   const p = PLANETS[planetIndex] || PLANETS[0];
   const r = document.documentElement.style;
   r.setProperty('--ink-a', p.inks.a);
   r.setProperty('--ink-b', p.inks.b);
+  // A light ink b (Pyre's yellow) can't carry text on paper: text uses it darkened, and text on it is dark.
+  const light = luma(p.inks.b) > 0.6;
+  r.setProperty('--ink-b-t', light ? mixInk(p.inks.b, p.inks.dark, 0.5) : p.inks.b);
+  r.setProperty('--on-b', light ? p.inks.dark : p.inks.paper);
   r.setProperty('--paper', p.inks.paper);
   r.setProperty('--dark', p.inks.dark);
   r.setProperty('--mix', multiplyHex(p.inks.a, p.inks.b));

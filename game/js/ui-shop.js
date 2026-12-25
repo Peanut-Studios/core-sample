@@ -91,7 +91,7 @@ export class Shop {
       const lv = g.upgradeLevel(u.id), max = u.max ?? 1;
       const cost = g.upgradeCost(u.id);
       const unlocked = g.isUnlocked(u.id);
-      const maxed = lv >= max;
+      const maxed = lv >= max || g.atCap(u.id); // at its cap, more levels do nothing
       const state = maxed ? 'maxed' : !unlocked ? 'locked' : m.credits >= cost ? 'afford' : 'poor';
       if (el.dataset.state !== state) {
         el.classList.remove('maxed', 'locked', 'afford', 'poor');
@@ -182,7 +182,9 @@ export class Shop {
       const lv = g.upgradeLevel(id), max = u.max ?? 1;
       const pv = this.preview(u);
       let h = `<h4>${esc(u.name)} <em>${lv}/${max}</em></h4>${esc(pv?.text || u.desc)}`;
-      if (lv < max && pv) {
+      const capped = lv < max && g.atCap(id);
+      if (capped && pv) h += `<span class="nx">Now <em>${esc(pv.now)}</em>: already at its cap, more levels would do nothing</span>`;
+      else if (lv < max && pv) {
         h += `<span class="nx">${esc(pv.now)} &rarr; <em>${esc(pv.next)}</em></span>`;
         if (u.branch === 'drones' && u.stat !== 'idleCap' && !pv.text) {
           const gn = this.droneGain(id), now = g.droneRate ? g.droneRate(g.stats()) : 0;
